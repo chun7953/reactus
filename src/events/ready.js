@@ -21,7 +21,7 @@ export default {
 
         // 新しい/変更されたスラッシュコマンドをデプロイ後に自動反映する。
         // 登録失敗はBot本体の起動を妨げず、次回再起動または手動登録で再試行できる。
-        void syncApplicationCommands(client.commands)
+        void syncApplicationCommands(client.commands, { applicationId: client.application.id, rest: client.rest })
             .then(count => console.log(`✅ Synced ${count} Discord application commands.`))
             .catch(error => console.error('Discord application command sync failed:', error));
     },
