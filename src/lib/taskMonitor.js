@@ -23,17 +23,7 @@ import { calendarDisplaySummary, resolveCalendarRoute } from './calendarRouting.
 import { monitorsForActiveGuilds } from './calendarMonitorScope.js';
 import { createCalendarEventsRunLoader } from './calendarEventsRunCache.js';
 
-function basicDecodeHtmlEntities(text) {
-    if (!text || typeof text !== 'string') {
-        return '';
-    }
-    return text.replace(/&amp;/g, '&')
-               .replace(/&lt;/g, '<')
-               .replace(/&gt;/g, '>')
-               .replace(/&quot;/g, '"')
-               .replace(/&#39;/g, "'")
-               .replace(/&apos;/g, "'");
-}
+import { basicDecodeHtmlEntities, formatCalendarPostDescription } from './calendarDescription.js';
 
 function eventMentions(properties, monitor) {
     return new Set(eventMentionTokens(properties, monitor.mention_role));
@@ -121,8 +111,9 @@ async function checkCalendarEvents(client) {
                         if (existingAttempt.rows.length === 0) continue;
                     }
 
-                    let eventDescription = event.description || '';
-                    eventDescription = basicDecodeHtmlEntities(eventDescription);
+                    const eventDescription = route.type === 'post'
+                        ? formatCalendarPostDescription(event.description)
+                        : basicDecodeHtmlEntities(event.description);
 
                     if (route.type === 'giveaway') {
                         console.log(`[TaskMonitor] 抽選イベントを検出: ${calendarDisplaySummary(event, route)}`);
