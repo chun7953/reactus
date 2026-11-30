@@ -2,10 +2,11 @@ import { MessageFlags, PermissionsBitField, SlashCommandBuilder } from 'discord.
 import { get } from '../../lib/settingsCache.js';
 import { formatCalendarPostDescription } from '../../lib/calendarDescription.js';
 
-export async function editPostedMessage({ interaction, mode, url, body, lookupAnnouncement = get.announcement }) {
-    const match = String(url || '').trim().match(/^https:\/\/(?:discord\.com|discordapp\.com)\/channels\/(\d{17,20})\/(\d{17,20})\/(\d{17,20})\/?$/);
-    if (!match || match[1] !== interaction.guildId) return 'このサーバー内のDiscordメッセージリンクを指定してください。';
-    const [, guildId, channelId, messageId] = match;
+export async function editPostedMessage({ interaction, mode, messageId, targetChannelId = interaction.channelId, body, lookupAnnouncement = get.announcement }) {
+    messageId = String(messageId || '').trim();
+    if (!/^\d{17,20}$/.test(messageId)) return 'DiscordのメッセージIDを指定してください。';
+    const guildId = interaction.guildId;
+    const channelId = targetChannelId;
     const channel = await interaction.client.channels.fetch(channelId, { force: true });
     if (!channel || channel.guildId !== guildId || !channel.isTextBased() || !channel.messages) return '指定されたチャンネルを利用できません。';
     const member = await interaction.guild.members.fetch({ user: interaction.user.id, force: true });
@@ -29,33 +30,39 @@ export async function editPostedMessage({ interaction, mode, url, body, lookupAn
     return `✅ 投稿を編集しました。${message.url}`;
 }
 
-const addLink = subcommand => subcommand.addStringOption(option => option
-    .setName('message_url')
-    .setDescription('編集する投稿のメッセージリンク')
+const addMessageId = subcommand => subcommand.addStringOption(option => option
+    .setName('message_id')
+    .setDescription('編集する投稿のメッセージID')
     .setRequired(true));
+
+const addChannel = subcommand => subcommand.addChannelOption(option => option
+    .setName('channel')
+    .setDescription('投稿先チャンネル（省略時は現在のチャンネル）')
+    .setRequired(false));
 
 export default {
     data: new SlashCommandBuilder()
         .setName('editpost')
         .setDescription('Reactusが投稿済みの通常メッセージを編集します。')
         .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageMessages)
-        .addSubcommand(subcommand => addLink(subcommand
+        .addSubcommand(subcommand => addChannel(addMessageId(subcommand
             .setName('repair')
-            .setDescription('HTMLの改行や太字などを修復する')))
-        .addSubcommand(subcommand => addLink(subcommand
+            .setDescription('HTMLの改行や太字などを修復する'))))
+        .addSubcommand(subcommand => addChannel(addMessageId(subcommand
             .setName('edit')
             .setDescription('投稿済みメッセージの本文を置き換える'))
             .addStringOption(option => option.setName('body')
                 .setDescription('修正後の本文（全文）')
                 .setMaxLength(2000)
-                .setRequired(true))),
+                .setRequired(true)))),
     async execute(interaction) {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
         try {
             const result = await editPostedMessage({
                 interaction,
                 mode: interaction.options.getSubcommand(),
-                url: interaction.options.getString('message_url', true),
+                messageId: interaction.options.getString('message_id', true),
+                targetChannelId: interaction.options.getChannel('channel')?.id ?? interaction.channelId,
                 body: interaction.options.getString('body'),
             });
             await interaction.editReply(result);
