@@ -10,7 +10,7 @@ export function basicDecodeHtmlEntities(text) {
                .replace(/&apos;/g, "'");
 }
 
-export function formatCalendarPostDescription(description) {
+export function formatCalendarPostDescription(description, { decodeEntities = true } = {}) {
     if (typeof description !== 'string') return '';
     const markers = { b: '**', strong: '**', i: '*', em: '*', u: '__', s: '~~', strike: '~~', del: '~~' };
     const depth = new Map();
@@ -46,5 +46,5 @@ export function formatCalendarPostDescription(description) {
         }
     }
     result += description.slice(cursor);
-    return basicDecodeHtmlEntities(result.replace(/&nbsp;/g, ' '));
+    return decodeEntities ? basicDecodeHtmlEntities(result.replace(/&nbsp;/g, ' ')) : result;
 }
