@@ -9,6 +9,7 @@ import { getMonitoringStatus, stopMonitoring } from './lib/taskMonitor.js';
 import { createGracefulShutdown } from './lib/gracefulShutdown.js';
 import { loadApplicationModules } from './lib/moduleLoader.js';
 import { createRuntimeStatus } from './lib/runtimeStatus.js';
+import { getCommandRegistrationStatus } from './lib/commandRegistration.js';
 import { getProviderTelemetry, providerTelemetry } from './lib/providerTelemetry.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -48,6 +49,7 @@ const runtimeStatus = createRuntimeStatus();
 const webServer = startServer({
     client,
     getStatus: () => runtimeStatus.snapshot({
+        commandRegistration: getCommandRegistrationStatus(),
         monitoring: getMonitoringStatus(),
         providers: getProviderTelemetry(),
     }),
