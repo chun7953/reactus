@@ -5,7 +5,7 @@ import { initializeSheetsAPI } from './sheetsAPI.js';
 import { get, getDBPool } from './settingsCache.js';
 import { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder } from 'discord.js';
 import { logSystemNotice } from './logger.js';
-import { deliverAndRecordNotification, recordNotification } from './notificationDelivery.js';
+import { deliverAndRecordNotification, recordNotification, loadRecordedNotifications } from './notificationDelivery.js';
 import { calendarGiveawayDeliveryId, deliverCalendarGiveawayItem } from './calendarGiveawayDelivery.js';
 import {
     claimFinishedGiveaway,
@@ -89,8 +89,13 @@ async function checkCalendarEvents(client) {
                 const events = await listCalendarEvents(monitor.calendar_id);
                 if (!events.data.items) continue;
 
+                const recorded = await loadRecordedNotifications(
+                    pool,
+                    events.data.items.flatMap(event => [event.id, buildCalendarNotificationKey(monitor, event.id)]),
+                );
                 for (const event of events.data.items) {
                     const notificationKey = buildCalendarNotificationKey(monitor, event.id);
+                    if (recorded.has(event.id) || recorded.has(notificationKey)) continue;
                     // Read the legacy raw event ID during the transition to avoid one-time duplicate posts.
                     const notifiedCheck = await pool.query(
                         'SELECT 1 FROM notified_events WHERE event_id = ANY($1::TEXT[]) LIMIT 1',
@@ -448,8 +453,8 @@ async function runDailyTasks(client) {
 
 const monitorController = createMonitorController([
     { name: '高頻度', intervalMs: 1 * 60 * 1000, run: runHighFrequencyTasks },
-    { name: '低頻度', intervalMs: 10 * 60 * 1000, run: runLowFrequencyTasks },
-    { name: '抽選存在確認', intervalMs: 5 * 60 * 1000, run: runGiveawayValidation },
+    { name: '低頻度', intervalMs: 10 * 60 * 1000, offsetMs: 20_000, run: runLowFrequencyTasks },
+    { name: '抽選存在確認', intervalMs: 5 * 60 * 1000, offsetMs: 35_000, run: runGiveawayValidation },
     { name: 'デイリー', intervalMs: 24 * 60 * 60 * 1000, run: runDailyTasks },
 ]);
 
