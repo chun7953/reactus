@@ -4,23 +4,26 @@ import { Events, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, Col
 import { logCommandError } from '../lib/logger.js';
 import { getDBPool } from '../lib/settingsCache.js';
 import { toggleGiveawayParticipant } from '../lib/giveawayParticipation.js';
+import { providerTelemetry } from '../lib/providerTelemetry.js';
 
 // A failed interaction must not escape to the process-level shutdown handler.
 export async function handleGiveawayParticipation(interaction, {
     getPool = getDBPool, toggleParticipant = toggleGiveawayParticipant, logger = console,
+    telemetry = providerTelemetry,
 } = {}) {
     const started = performance.now();
     const arrivalAgeMs = Date.now() - interaction.createdTimestamp;
     try {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
     } catch (error) {
-        logger.error('[Giveaway] Initial response failed:', {
-            arrivalAgeMs, elapsedMs: Math.round(performance.now() - started), code: error.code,
-        });
+        const elapsedMs = Math.round(performance.now() - started);
+        telemetry.recordGiveawayAck({ elapsedMs, arrivalAgeMs, failed: true });
+        logger.error('[Giveaway] Initial response failed:', { arrivalAgeMs, elapsedMs, code: error.code });
         // Do not toggle if Discord did not acknowledge the interaction.
         return;
     }
     const ackMs = Math.round(performance.now() - started);
+    telemetry.recordGiveawayAck({ elapsedMs: ackMs, arrivalAgeMs });
     if (ackMs >= 1000 || arrivalAgeMs >= 1000) {
         logger.warn('[Giveaway] Slow initial response:', { arrivalAgeMs, ackMs });
     }
