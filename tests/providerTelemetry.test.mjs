@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-import { createProviderTelemetry } from '../src/lib/providerTelemetry.js';
+import { createProviderTelemetry, isDiscordRestTimeout } from '../src/lib/providerTelemetry.js';
 
 const indexPath = new URL('../src/index.js', import.meta.url);
 
@@ -59,4 +59,23 @@ test('runtime exposes provider telemetry and listens for Discord rate limits', a
   assert.match(source, /RESTEvents\.RateLimited/);
   assert.match(source, /recordDiscordRestRateLimit\(data\)/);
   assert.match(source, /providers:\s*getProviderTelemetry\(\)/);
+});
+
+test('only REST AbortError is classified as a recoverable Discord client timeout', () => {
+    const e = new DOMException('This operation was aborted', 'AbortError');
+    e.stack = 'AbortError: This operation was aborted\n at Timeout.<anonymous> (/app/node_modules/@discordjs/rest/dist/index.js:744:47)';
+    assert.equal(isDiscordRestTimeout(e), true);
+    assert.equal(isDiscordRestTimeout(new DOMException('abort', 'AbortError')), false);
+    assert.equal(isDiscordRestTimeout(Object.assign(new Error('bug'), { stack: e.stack })), false);
+});
+
+test('aggregate timeout and acknowledgement telemetry records no request or user identifiers', () => {
+    const telemetry = createProviderTelemetry({ now: () => 0 });
+    telemetry.recordDiscordClientRestTimeout();
+    telemetry.recordGiveawayAck({ elapsedMs: 100, arrivalAgeMs: 80, token: 'secret' });
+    telemetry.recordGiveawayAck({ elapsedMs: 15000, arrivalAgeMs: 1200, failed: true });
+    const state = telemetry.snapshot();
+    assert.deepEqual(state.discordClient, { restTimeoutEvents: 1, lastRestTimeoutAt: '1970-01-01T00:00:00.000Z' });
+    assert.deepEqual(state.giveawayAck, { attempts: 2, failures: 1, lastMs: 15000, maxMs: 15000, maxArrivalAgeMs: 1200 });
+    assert.equal(JSON.stringify(state).includes('secret'), false);
 });
