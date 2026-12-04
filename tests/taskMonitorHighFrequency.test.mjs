@@ -11,7 +11,7 @@ test('one-minute draw/start loop does not perform housekeeping REST validation',
     assert.match(high, /await checkFinishedGiveaways\(client, activeGiveaways, now\);/);
     assert.match(high, /await checkScheduledGiveaways\(client\);/);
     assert.doesNotMatch(high, /validateActiveGiveaways/);
-    assert.match(source, /intervalMs: 5 \* 60 \* 1000, run: runGiveawayValidation/);
+    assert.match(source, /intervalMs: 5 \* 60 \* 1000, offsetMs: 35_000, run: runGiveawayValidation/);
 });
 
 test('validation only counts confirmed Discord not-found and cannot overwrite an ending giveaway', async () => {
