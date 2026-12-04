@@ -9,6 +9,13 @@ function normalizeMilliseconds(value) {
     return Number.isFinite(number) && number >= 0 ? Math.round(number) : null;
 }
 
+// Only contain the specific REST timeout seen at the Discord client boundary.
+// Unexpected process exceptions remain fatal; do not suppress them globally.
+export function isDiscordRestTimeout(error) {
+    return error?.name === 'AbortError'
+        && /[@]discordjs[\\/]rest[\\/]/.test(String(error.stack || ''));
+}
+
 export function createProviderTelemetry({ now = Date.now } = {}) {
     const googleCalendarMonitor = {
         listRequests: 0,
@@ -23,6 +30,9 @@ export function createProviderTelemetry({ now = Date.now } = {}) {
         lastRetryAfterMs: null,
         maxRetryAfterMs: 0,
     };
+
+    const discordClient = { restTimeoutEvents: 0, lastRestTimeoutAt: null };
+    const giveawayAck = { attempts: 0, failures: 0, lastMs: null, maxMs: 0, maxArrivalAgeMs: 0 };
 
     function timestamp() {
         return new Date(now()).toISOString();
@@ -49,10 +59,26 @@ export function createProviderTelemetry({ now = Date.now } = {}) {
         }
     }
 
+    function recordDiscordClientRestTimeout() {
+        discordClient.restTimeoutEvents += 1;
+        discordClient.lastRestTimeoutAt = timestamp();
+    }
+
+    function recordGiveawayAck({ elapsedMs, arrivalAgeMs, failed = false }) {
+        giveawayAck.attempts += 1;
+        if (failed) giveawayAck.failures += 1;
+        giveawayAck.lastMs = normalizeMilliseconds(elapsedMs);
+        if (giveawayAck.lastMs !== null) giveawayAck.maxMs = Math.max(giveawayAck.maxMs, giveawayAck.lastMs);
+        const age = normalizeMilliseconds(arrivalAgeMs);
+        if (age !== null) giveawayAck.maxArrivalAgeMs = Math.max(giveawayAck.maxArrivalAgeMs, age);
+    }
+
     function snapshot() {
         return {
             googleCalendarMonitor: { ...googleCalendarMonitor },
             discordRest: { ...discordRest },
+            discordClient: { ...discordClient },
+            giveawayAck: { ...giveawayAck },
         };
     }
 
@@ -60,6 +86,8 @@ export function createProviderTelemetry({ now = Date.now } = {}) {
         recordGoogleCalendarMonitorListRequest,
         recordGoogleCalendarMonitorListFailure,
         recordDiscordRestRateLimit,
+        recordDiscordClientRestTimeout,
+        recordGiveawayAck,
         snapshot,
     };
 }
