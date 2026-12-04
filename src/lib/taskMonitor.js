@@ -45,6 +45,22 @@ async function eventImageFile(properties, guildId) {
     }
 }
 
+// The delivery journal owns retries. Never overwrite an already-open or
+// ended message on recovery, since its participant count may have changed.
+async function openDeliveredGiveaway(pool, message, marker) {
+    const button = message.components?.[0]?.components?.[0];
+    if (button?.customId !== 'giveaway_participate' || !button.disabled) return;
+    const { rows } = await pool.query(
+        "SELECT 1 FROM giveaways WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()",
+        [message.id],
+    );
+    if (!rows.length) return;
+    const embed = EmbedBuilder.from(message.embeds[0])
+        .setFooter({ text: `メッセージID: ${message.id} | ${marker}` });
+    const row = new ActionRowBuilder().addComponents(ButtonBuilder.from(button).setDisabled(false));
+    await message.edit({ embeds: [embed], components: [row] });
+}
+
 async function checkCalendarEvents(client) {
     const monitors = monitorsForActiveGuilds(client, await get.allMonitors());
     if (monitors.length === 0) return;
@@ -158,18 +174,14 @@ async function checkCalendarEvents(client) {
                                                 .addFields({ name: '当選者数', value: `${prizeInfo.winnerCount}名`, inline: true })
                                                 .setColor(0x5865F2).setTimestamp(endTime)
                                                 .setFooter({ text: marker });
-                                            const participateButton = new ButtonBuilder().setCustomId('giveaway_participate').setLabel('参加する').setStyle(ButtonStyle.Primary).setEmoji('🎉');
+                                            const participateButton = new ButtonBuilder().setCustomId('giveaway_participate').setLabel('参加する').setStyle(ButtonStyle.Primary).setEmoji('🎉').setDisabled(true);
                                             return { embeds: [giveawayEmbed], components: [new ActionRowBuilder().addComponents(participateButton)] };
                                         },
                                         onMessage: message => pool.query(
                                             'INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winner_count, end_time) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (message_id) DO NOTHING',
                                             [message.id, monitor.guild_id, giveawayChannel.id, prizeInfo.prize, prizeInfo.winnerCount, endTime],
                                         ),
-                                        onPosted: (message, marker) => {
-                                            const embed = EmbedBuilder.from(message.embeds[0])
-                                                .setFooter({ text: `メッセージID: ${message.id} | ${marker}` });
-                                            return message.edit({ embeds: [embed] });
-                                        },
+                                        onReady: (message, marker) => openDeliveredGiveaway(pool, message, marker),
                                     });
                                     if (!delivery.skipped) {
                                         console.log(`カレンダーから自動作成された抽選「${prizeInfo.prize}」がチャンネル ${giveawayChannel.id} で開始されました。recovered=${delivery.recovered}`);
@@ -310,18 +322,14 @@ async function checkScheduledGiveaways(client) {
                         .addFields({ name: '当選者数', value: `${scheduled.winner_count}名`, inline: true })
                         .setColor(0x5865F2).setTimestamp(endTime)
                         .setFooter({ text: marker });
-                    const participateButton = new ButtonBuilder().setCustomId('giveaway_participate').setLabel('参加する').setStyle(ButtonStyle.Primary).setEmoji('🎉');
+                    const participateButton = new ButtonBuilder().setCustomId('giveaway_participate').setLabel('参加する').setStyle(ButtonStyle.Primary).setEmoji('🎉').setDisabled(true);
                     return { embeds: [giveawayEmbed], components: [new ActionRowBuilder().addComponents(participateButton)] };
                 },
                 onMessage: message => pool.query(
                     'INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winner_count, end_time) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (message_id) DO NOTHING',
                     [message.id, scheduled.guild_id, channel.id, scheduled.prize, scheduled.winner_count, endTime],
                 ),
-                onPosted: (message, marker) => {
-                    const embed = EmbedBuilder.from(message.embeds[0])
-                        .setFooter({ text: `メッセージID: ${message.id} | ${marker}` });
-                    return message.edit({ embeds: [embed] });
-                },
+                onReady: (message, marker) => openDeliveredGiveaway(pool, message, marker),
             });
             await pool.query('DELETE FROM scheduled_giveaways WHERE id = $1', [scheduled.id]);
             console.log(`予約された抽選「${scheduled.prize}」がチャンネル ${channel.id} で開始されました。`);
