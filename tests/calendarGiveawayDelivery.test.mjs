@@ -257,3 +257,41 @@ test('stale claim token cannot finalize a delivery after another worker takes ow
     );
     assert.equal(fresh.rowCount, 1);
 });
+
+
+test('required activation runs after persistence and before delivery is finalized', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    const args = options(pool, channel, 'prize:0', {
+        onReady: async message => {
+            assert.equal(pool.state.recordedGiveaways.has(message.id), true);
+            assert.equal([...pool.state.claims.values()][0].status, 'CLAIMED');
+        },
+    });
+    await deliverCalendarGiveawayItem(args);
+    assert.equal([...pool.state.claims.values()][0].status, 'POSTED');
+});
+
+test('activation failure remains recoverable without reposting or losing registration', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    let fail = true;
+    let activations = 0;
+    const args = options(pool, channel, 'prize:0', {
+        onReady: async message => {
+            assert.equal(pool.state.recordedGiveaways.has(message.id), true);
+            activations++;
+            if (fail) throw new Error('activation edit failed');
+        },
+    });
+    await assert.rejects(deliverCalendarGiveawayItem(args), /activation edit failed/);
+    assert.equal([...pool.state.claims.values()][0].status, 'CLAIMED');
+    assert.equal(channel.sent.length, 1);
+    fail = false;
+    pool.state.now += 301_000;
+    assert.equal((await deliverCalendarGiveawayItem(args)).recovered, true);
+    assert.equal((await deliverCalendarGiveawayItem(args)).skipped, true);
+    assert.equal(channel.sent.length, 1);
+    assert.equal(pool.state.recordedGiveaways.size, 1);
+    assert.equal(activations, 2);
+});
