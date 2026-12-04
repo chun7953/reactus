@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { deliverAndRecordNotification } from '../src/lib/notificationDelivery.js';
+import { deliverAndRecordNotification, loadRecordedNotifications } from '../src/lib/notificationDelivery.js';
 
 test('deliverAndRecordNotification records only after delivery succeeds', async () => {
     const steps = [];
@@ -58,4 +58,17 @@ test('deliverAndRecordNotification surfaces a failed notification record', async
     );
 
     assert.equal(deliveryCalls, 1);
+});
+
+test('recorded notification keys are fetched once, preserving legacy and scoped keys', async () => {
+    let queries = 0;
+    const pool = { async query(sql, values) {
+        queries += 1;
+        assert.match(sql, /SELECT event_id FROM notified_events WHERE event_id = ANY/);
+        assert.deepEqual(values, [['raw', 'guild:scoped', 'new']]);
+        return { rows: [{ event_id: 'raw' }, { event_id: 'guild:scoped' }] };
+    } };
+    assert.deepEqual(await loadRecordedNotifications(pool, ['raw', 'guild:scoped', 'raw', 'new']), new Set(['raw', 'guild:scoped']));
+    assert.deepEqual(await loadRecordedNotifications(pool, []), new Set());
+    assert.equal(queries, 1);
 });

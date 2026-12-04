@@ -1,6 +1,6 @@
 import { Client, GatewayIntentBits, Collection, Options, Events, RESTEvents } from 'discord.js';
 import path from 'path';
-import { monitorEventLoopDelay } from 'node:perf_hooks';
+import { createRuntimeDiagnostics } from './lib/runtimeDiagnostics.js';
 import { fileURLToPath } from 'url';
 import config, { assertRuntimeConfig } from './config.js';
 import { startServer } from './web/server.js';
@@ -47,19 +47,14 @@ client.rest.on(RESTEvents.RateLimited, (data) => {
 });
 
 const runtimeStatus = createRuntimeStatus();
-const eventLoopDelay = monitorEventLoopDelay({ resolution: 100 });
-eventLoopDelay.enable();
+const runtimeDiagnostics = createRuntimeDiagnostics({ getMonitoringStatus });
 const webServer = startServer({
     client,
     getStatus: () => runtimeStatus.snapshot({
         commandRegistration: getCommandRegistrationStatus(),
         monitoring: getMonitoringStatus(),
         providers: getProviderTelemetry(),
-        runtime: {
-            eventLoopDelayMaxMs: Math.round(eventLoopDelay.max / 1e6),
-            eventLoopDelayP99Ms: Math.round(eventLoopDelay.percentile(99) / 1e6),
-            rssBytes: process.memoryUsage.rss(),
-        },
+        runtime: runtimeDiagnostics.snapshot(),
     }),
 });
 const shutdown = createGracefulShutdown({
@@ -73,6 +68,7 @@ let isShuttingDown = false;
 function requestShutdown(reason, exitCode = 0) {
     isShuttingDown = true;
     runtimeStatus.markStopping();
+    runtimeDiagnostics.stop();
     return shutdown(reason, { exitCode });
 }
 

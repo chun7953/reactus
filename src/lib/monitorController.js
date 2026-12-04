@@ -14,6 +14,10 @@ function validateTasks(tasks) {
         if (names.has(task.name)) {
             throw new TypeError(`duplicate task name: ${task.name}`);
         }
+        const offset = task.offsetMs ?? 0;
+        if (!Number.isFinite(offset) || offset < 0 || offset >= task.intervalMs) {
+            throw new TypeError('task offset must be nonnegative and less than its interval');
+        }
         names.add(task.name);
     }
 }
@@ -21,6 +25,8 @@ function validateTasks(tasks) {
 export function createMonitorController(tasks, {
     setIntervalFn = setInterval,
     clearIntervalFn = clearInterval,
+    setTimeoutFn = setTimeout,
+    clearTimeoutFn = clearTimeout,
     now = Date.now,
     wait = delayMs => new Promise(resolve => setTimeout(resolve, delayMs)),
     logger = console,
@@ -32,6 +38,7 @@ export function createMonitorController(tasks, {
     let generation = 0;
     let initialRunPromise;
     let intervalHandles = [];
+    const pendingOffsets = new Set();
     const activeTasks = new Set();
     const taskStats = new Map(tasks.map(task => [task.name, {
         runs: 0,
@@ -91,9 +98,21 @@ export function createMonitorController(tasks, {
         const pendingInitialRun = runInitialTasks(context).finally(() => {
             if (initialRunPromise === pendingInitialRun) initialRunPromise = undefined;
             if (!started || stopping || generation !== startGeneration) return;
-            intervalHandles = tasks.map(task => (
-                setIntervalFn(() => void runTask(task, context), task.intervalMs)
-            ));
+            for (const task of tasks) {
+                const arm = () => {
+                    if (!started || stopping || generation !== startGeneration) return;
+                    intervalHandles.push(setIntervalFn(() => void runTask(task, context), task.intervalMs));
+                };
+                if (!task.offsetMs) {
+                    arm();
+                    continue;
+                }
+                const handle = setTimeoutFn(() => {
+                    pendingOffsets.delete(handle);
+                    arm();
+                }, task.offsetMs);
+                pendingOffsets.add(handle);
+            }
         });
         initialRunPromise = pendingInitialRun;
         return true;
@@ -107,6 +126,8 @@ export function createMonitorController(tasks, {
         generation += 1;
         for (const handle of intervalHandles) clearIntervalFn(handle);
         intervalHandles = [];
+        for (const handle of pendingOffsets) clearTimeoutFn(handle);
+        pendingOffsets.clear();
         started = false;
 
         const deadline = now() + Math.max(0, timeoutMs);
@@ -127,6 +148,7 @@ export function createMonitorController(tasks, {
             tasks: tasks.map(task => ({
                 name: task.name,
                 intervalMs: task.intervalMs,
+                offsetMs: task.offsetMs ?? 0,
                 running: activeTasks.has(task.name),
                 ...taskStats.get(task.name),
             })),
