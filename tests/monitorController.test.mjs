@@ -193,3 +193,41 @@ test('monitor controller exposes task runs, failures, and lifecycle state', asyn
     assert.match(status.tasks[0].lastFailedAt, /^1970-/);
     await controller.stop();
 });
+
+
+test('periodic offsets preserve initial runs and cancel delayed interval setup on shutdown', async () => {
+    const intervals = [];
+    const timers = [];
+    const cleared = [];
+    const startup = [];
+    const controller = createMonitorController([
+        { name: 'draw', intervalMs: 60_000, run: () => startup.push('draw') },
+        { name: 'calendar', intervalMs: 600_000, offsetMs: 20_000, run: () => startup.push('calendar') },
+        { name: 'validation', intervalMs: 300_000, offsetMs: 35_000, run: () => startup.push('validation') },
+    ], {
+        setIntervalFn: (callback, ms) => { intervals.push({ callback, ms }); return intervals.length; },
+        clearIntervalFn: handle => cleared.push(['interval', handle]),
+        setTimeoutFn: (callback, ms) => { timers.push({ callback, ms }); return timers.length; },
+        clearTimeoutFn: handle => cleared.push(['timeout', handle]),
+        logger: silentLogger,
+    });
+    controller.start({});
+    await controller.whenReady();
+    assert.deepEqual(startup, ['draw', 'calendar', 'validation']);
+    assert.deepEqual(intervals.map(x => x.ms), [60_000]);
+    assert.deepEqual(timers.map(x => x.ms), [20_000, 35_000]);
+    timers[0].callback();
+    assert.deepEqual(intervals.map(x => x.ms), [60_000, 600_000]);
+    assert.equal(await controller.stop(), true);
+    assert.deepEqual(cleared, [['interval', 1], ['interval', 2], ['timeout', 2]]);
+    timers[1].callback();
+    assert.equal(intervals.length, 2);
+});
+
+test('monitor controller rejects invalid offsets', () => {
+    for (const offsetMs of [-1, 1000, NaN]) {
+        assert.throws(() => createMonitorController([
+            { name: 'task', intervalMs: 1000, offsetMs, run() {} },
+        ]), /offset/);
+    }
+});
