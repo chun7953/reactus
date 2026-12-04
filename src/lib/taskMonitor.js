@@ -355,23 +355,22 @@ async function validateActiveGiveaways(client, activeGiveaways) {
     const pool = await getDBPool();
     for (const giveaway of activeGiveaways) {
         try {
-            const channel = await client.channels.fetch(giveaway.channel_id).catch(() => null);
+            const channel = await client.channels.fetch(giveaway.channel_id);
             if (channel) {
                 await channel.messages.fetch(giveaway.message_id);
                 if (giveaway.validation_fails > 0) {
-                    await pool.query("UPDATE giveaways SET validation_fails = 0 WHERE message_id = $1", [giveaway.message_id]);
+                    await pool.query("UPDATE giveaways SET validation_fails = 0 WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()", [giveaway.message_id]);
                 }
             } else {
-                throw { code: 10003 };
+                throw new Error('Channel lookup returned no channel without a Discord not-found response');
             }
         } catch (error) {
             const FAIL_THRESHOLD = 3;
             if (error.code === 10003 || error.code === 10008) {
-                const { rows } = await pool.query("UPDATE giveaways SET validation_fails = validation_fails + 1 WHERE message_id = $1 RETURNING *", [giveaway.message_id]);
+                const { rows } = await pool.query("UPDATE giveaways SET validation_fails = validation_fails + 1, status = CASE WHEN validation_fails + 1 >= 3 THEN 'ERRORED' ELSE status END WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW() RETURNING *", [giveaway.message_id]);
                 const updatedGiveaway = rows[0];
 
-                if (updatedGiveaway && updatedGiveaway.validation_fails >= FAIL_THRESHOLD) {
-                    await pool.query("UPDATE giveaways SET status = 'ERRORED' WHERE message_id = $1", [giveaway.message_id]);
+                if (updatedGiveaway?.status === 'ERRORED') {
                     const reason = error.code === 10003 ? 'チャンネルが見つかりませんでした' : 'メッセージが見つかりませんでした';
                     console.log(`[TaskMonitor] 進行中抽選 ${giveaway.message_id} は${FAIL_THRESHOLD}回連続で検証に失敗したため、ERROREDに設定します。理由: ${reason}`);
                     logSystemNotice({
@@ -416,10 +415,15 @@ async function runHighFrequencyTasks(client) {
         const now = new Date();
         const activeGiveaways = await get.allActiveGiveaways();
         await checkFinishedGiveaways(client, activeGiveaways, now);
-        const remainingGiveaways = activeGiveaways.filter(g => new Date(g.end_time) > now);
-        await validateActiveGiveaways(client, remainingGiveaways);
         await checkScheduledGiveaways(client);
     } catch (error) { console.error('[TaskMonitor] 高頻度タスクループ中にエラー:', error); }
+}
+
+// Validation is housekeeping, not a prerequisite for timely draw/start.
+async function runGiveawayValidation(client) {
+    const now = new Date();
+    const activeGiveaways = await get.allActiveGiveaways();
+    await validateActiveGiveaways(client, activeGiveaways.filter(g => new Date(g.end_time) > now));
 }
 
 async function runLowFrequencyTasks(client) {
@@ -445,13 +449,14 @@ async function runDailyTasks(client) {
 const monitorController = createMonitorController([
     { name: '高頻度', intervalMs: 1 * 60 * 1000, run: runHighFrequencyTasks },
     { name: '低頻度', intervalMs: 10 * 60 * 1000, run: runLowFrequencyTasks },
+    { name: '抽選存在確認', intervalMs: 5 * 60 * 1000, run: runGiveawayValidation },
     { name: 'デイリー', intervalMs: 24 * 60 * 60 * 1000, run: runDailyTasks },
 ]);
 
 export function startMonitoring(client) {
     const started = monitorController.start(client);
     if (started) {
-        console.log('✅ タスク監視サービスを開始しました (高頻度: 1分, 低頻度: 10分, デイリー)。');
+        console.log('✅ タスク監視サービスを開始しました (高頻度: 1分, 抽選存在確認: 5分, 低頻度: 10分, デイリー)。');
     }
     return started;
 }
