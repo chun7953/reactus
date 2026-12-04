@@ -45,6 +45,22 @@ async function eventImageFile(properties, guildId) {
     }
 }
 
+// The delivery journal owns retries. Never overwrite an already-open or
+// ended message on recovery, since its participant count may have changed.
+async function openDeliveredGiveaway(pool, message, marker) {
+    const button = message.components?.[0]?.components?.[0];
+    if (button?.customId !== 'giveaway_participate' || !button.disabled) return;
+    const { rows } = await pool.query(
+        "SELECT 1 FROM giveaways WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()",
+        [message.id],
+    );
+    if (!rows.length) return;
+    const embed = EmbedBuilder.from(message.embeds[0])
+        .setFooter({ text: `メッセージID: ${message.id} | ${marker}` });
+    const row = new ActionRowBuilder().addComponents(ButtonBuilder.from(button).setDisabled(false));
+    await message.edit({ embeds: [embed], components: [row] });
+}
+
 async function checkCalendarEvents(client) {
     const monitors = monitorsForActiveGuilds(client, await get.allMonitors());
     if (monitors.length === 0) return;
@@ -158,18 +174,14 @@ async function checkCalendarEvents(client) {
                                                 .addFields({ name: '当選者数', value: `${prizeInfo.winnerCount}名`, inline: true })
                                                 .setColor(0x5865F2).setTimestamp(endTime)
                                                 .setFooter({ text: marker });
-                                            const participateButton = new ButtonBuilder().setCustomId('giveaway_participate').setLabel('参加する').setStyle(ButtonStyle.Primary).setEmoji('🎉');
+                                            const participateButton = new ButtonBuilder().setCustomId('giveaway_participate').setLabel('参加する').setStyle(ButtonStyle.Primary).setEmoji('🎉').setDisabled(true);
                                             return { embeds: [giveawayEmbed], components: [new ActionRowBuilder().addComponents(participateButton)] };
                                         },
                                         onMessage: message => pool.query(
                                             'INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winner_count, end_time) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (message_id) DO NOTHING',
                                             [message.id, monitor.guild_id, giveawayChannel.id, prizeInfo.prize, prizeInfo.winnerCount, endTime],
                                         ),
-                                        onPosted: (message, marker) => {
-                                            const embed = EmbedBuilder.from(message.embeds[0])
-                                                .setFooter({ text: `メッセージID: ${message.id} | ${marker}` });
-                                            return message.edit({ embeds: [embed] });
-                                        },
+                                        onReady: (message, marker) => openDeliveredGiveaway(pool, message, marker),
                                     });
                                     if (!delivery.skipped) {
                                         console.log(`カレンダーから自動作成された抽選「${prizeInfo.prize}」がチャンネル ${giveawayChannel.id} で開始されました。recovered=${delivery.recovered}`);
@@ -310,18 +322,14 @@ async function checkScheduledGiveaways(client) {
                         .addFields({ name: '当選者数', value: `${scheduled.winner_count}名`, inline: true })
                         .setColor(0x5865F2).setTimestamp(endTime)
                         .setFooter({ text: marker });
-                    const participateButton = new ButtonBuilder().setCustomId('giveaway_participate').setLabel('参加する').setStyle(ButtonStyle.Primary).setEmoji('🎉');
+                    const participateButton = new ButtonBuilder().setCustomId('giveaway_participate').setLabel('参加する').setStyle(ButtonStyle.Primary).setEmoji('🎉').setDisabled(true);
                     return { embeds: [giveawayEmbed], components: [new ActionRowBuilder().addComponents(participateButton)] };
                 },
                 onMessage: message => pool.query(
                     'INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winner_count, end_time) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (message_id) DO NOTHING',
                     [message.id, scheduled.guild_id, channel.id, scheduled.prize, scheduled.winner_count, endTime],
                 ),
-                onPosted: (message, marker) => {
-                    const embed = EmbedBuilder.from(message.embeds[0])
-                        .setFooter({ text: `メッセージID: ${message.id} | ${marker}` });
-                    return message.edit({ embeds: [embed] });
-                },
+                onReady: (message, marker) => openDeliveredGiveaway(pool, message, marker),
             });
             await pool.query('DELETE FROM scheduled_giveaways WHERE id = $1', [scheduled.id]);
             console.log(`予約された抽選「${scheduled.prize}」がチャンネル ${channel.id} で開始されました。`);
@@ -347,23 +355,22 @@ async function validateActiveGiveaways(client, activeGiveaways) {
     const pool = await getDBPool();
     for (const giveaway of activeGiveaways) {
         try {
-            const channel = await client.channels.fetch(giveaway.channel_id).catch(() => null);
+            const channel = await client.channels.fetch(giveaway.channel_id);
             if (channel) {
                 await channel.messages.fetch(giveaway.message_id);
                 if (giveaway.validation_fails > 0) {
-                    await pool.query("UPDATE giveaways SET validation_fails = 0 WHERE message_id = $1", [giveaway.message_id]);
+                    await pool.query("UPDATE giveaways SET validation_fails = 0 WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()", [giveaway.message_id]);
                 }
             } else {
-                throw { code: 10003 };
+                throw new Error('Channel lookup returned no channel without a Discord not-found response');
             }
         } catch (error) {
             const FAIL_THRESHOLD = 3;
             if (error.code === 10003 || error.code === 10008) {
-                const { rows } = await pool.query("UPDATE giveaways SET validation_fails = validation_fails + 1 WHERE message_id = $1 RETURNING *", [giveaway.message_id]);
+                const { rows } = await pool.query("UPDATE giveaways SET validation_fails = validation_fails + 1, status = CASE WHEN validation_fails + 1 >= 3 THEN 'ERRORED' ELSE status END WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW() RETURNING *", [giveaway.message_id]);
                 const updatedGiveaway = rows[0];
 
-                if (updatedGiveaway && updatedGiveaway.validation_fails >= FAIL_THRESHOLD) {
-                    await pool.query("UPDATE giveaways SET status = 'ERRORED' WHERE message_id = $1", [giveaway.message_id]);
+                if (updatedGiveaway?.status === 'ERRORED') {
                     const reason = error.code === 10003 ? 'チャンネルが見つかりませんでした' : 'メッセージが見つかりませんでした';
                     console.log(`[TaskMonitor] 進行中抽選 ${giveaway.message_id} は${FAIL_THRESHOLD}回連続で検証に失敗したため、ERROREDに設定します。理由: ${reason}`);
                     logSystemNotice({
@@ -408,10 +415,15 @@ async function runHighFrequencyTasks(client) {
         const now = new Date();
         const activeGiveaways = await get.allActiveGiveaways();
         await checkFinishedGiveaways(client, activeGiveaways, now);
-        const remainingGiveaways = activeGiveaways.filter(g => new Date(g.end_time) > now);
-        await validateActiveGiveaways(client, remainingGiveaways);
         await checkScheduledGiveaways(client);
     } catch (error) { console.error('[TaskMonitor] 高頻度タスクループ中にエラー:', error); }
+}
+
+// Validation is housekeeping, not a prerequisite for timely draw/start.
+async function runGiveawayValidation(client) {
+    const now = new Date();
+    const activeGiveaways = await get.allActiveGiveaways();
+    await validateActiveGiveaways(client, activeGiveaways.filter(g => new Date(g.end_time) > now));
 }
 
 async function runLowFrequencyTasks(client) {
@@ -437,13 +449,14 @@ async function runDailyTasks(client) {
 const monitorController = createMonitorController([
     { name: '高頻度', intervalMs: 1 * 60 * 1000, run: runHighFrequencyTasks },
     { name: '低頻度', intervalMs: 10 * 60 * 1000, run: runLowFrequencyTasks },
+    { name: '抽選存在確認', intervalMs: 5 * 60 * 1000, run: runGiveawayValidation },
     { name: 'デイリー', intervalMs: 24 * 60 * 60 * 1000, run: runDailyTasks },
 ]);
 
 export function startMonitoring(client) {
     const started = monitorController.start(client);
     if (started) {
-        console.log('✅ タスク監視サービスを開始しました (高頻度: 1分, 低頻度: 10分, デイリー)。');
+        console.log('✅ タスク監視サービスを開始しました (高頻度: 1分, 抽選存在確認: 5分, 低頻度: 10分, デイリー)。');
     }
     return started;
 }

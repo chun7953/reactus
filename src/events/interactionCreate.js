@@ -3,8 +3,66 @@
 import { Events, MessageFlags, ActionRowBuilder, ButtonBuilder, ButtonStyle, Collection, EmbedBuilder } from 'discord.js';
 import { logCommandError } from '../lib/logger.js';
 import { getDBPool } from '../lib/settingsCache.js';
-import { hasGiveawayPermission } from '../lib/permissionUtils.js';
 import { toggleGiveawayParticipant } from '../lib/giveawayParticipation.js';
+import { providerTelemetry } from '../lib/providerTelemetry.js';
+
+// A failed interaction must not escape to the process-level shutdown handler.
+export async function handleGiveawayParticipation(interaction, {
+    getPool = getDBPool, toggleParticipant = toggleGiveawayParticipant, logger = console,
+    telemetry = providerTelemetry,
+} = {}) {
+    const started = performance.now();
+    const arrivalAgeMs = Date.now() - interaction.createdTimestamp;
+    try {
+        await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
+    } catch (error) {
+        const elapsedMs = Math.round(performance.now() - started);
+        telemetry.recordGiveawayAck({ elapsedMs, arrivalAgeMs, failed: true });
+        logger.error('[Giveaway] Initial response failed:', { arrivalAgeMs, elapsedMs, code: error.code });
+        // Do not toggle if Discord did not acknowledge the interaction.
+        return;
+    }
+    const ackMs = Math.round(performance.now() - started);
+    telemetry.recordGiveawayAck({ elapsedMs: ackMs, arrivalAgeMs });
+    if (ackMs >= 1000 || arrivalAgeMs >= 1000) {
+        logger.warn('[Giveaway] Slow initial response:', { arrivalAgeMs, ackMs });
+    }
+
+    let giveaway;
+    try {
+        giveaway = await toggleParticipant(await getPool(), interaction.message.id, interaction.user.id);
+    } catch (error) {
+        logger.error('[Giveaway] Participant database update failed:', error);
+        try {
+            await interaction.editReply('参加状態を確認できませんでした。連打せず、管理者に確認してください。');
+        } catch (replyError) {
+            logger.error('[Giveaway] Error response failed:', replyError);
+        }
+        return;
+    }
+
+    // The database is authoritative. A presentation failure must not imply
+    // the already committed toggle failed or invite users to toggle again.
+    try {
+        await interaction.editReply(!giveaway
+            ? 'この抽選は受付前、終了またはキャンセルされた状態です。'
+            : giveaway.joined ? '✅ 抽選に参加しました！' : '✅ 参加を取り消しました。');
+    } catch (error) {
+        logger.error('[Giveaway] Participation response failed:', error);
+    }
+    if (!giveaway) return;
+    try {
+        const currentHostValue = interaction.message.embeds[0]?.fields?.[2]?.value || `ボット(${interaction.client.user.username})`;
+        const newEmbed = EmbedBuilder.from(interaction.message.embeds[0]).setFields(
+            { name: '当選者数', value: `${giveaway.winner_count}名`, inline: true },
+            { name: '参加者', value: `${giveaway.participants.length}名`, inline: true },
+            { name: '主催者', value: currentHostValue },
+        );
+        await interaction.message.edit({ embeds: [newEmbed] });
+    } catch (error) {
+        logger.error('[Giveaway] Participant display update failed:', error);
+    }
+}
 
 export default {
     name: Events.InteractionCreate,
@@ -41,26 +99,7 @@ export default {
         }
         else if (interaction.isButton()) {
             if (interaction.customId.startsWith('giveaway_participate')) {
-                await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
-                const pool = await getDBPool();
-                const giveaway = await toggleGiveawayParticipant(
-                    pool,
-                    interaction.message.id,
-                    interaction.user.id,
-                );
-
-                if (!giveaway) return interaction.editReply('このGiveawayは終了またはキャンセルされました。');
-
-                const currentHostValue = interaction.message.embeds[0]?.fields?.[2]?.value || `ボット(${interaction.client.user.username})`;
-                const newEmbed = EmbedBuilder.from(interaction.message.embeds[0]).setFields(
-                    { name: '当選者数', value: `${giveaway.winner_count}名`, inline: true },
-                    { name: '参加者', value: `${giveaway.participants.length}名`, inline: true },
-                    { name: '主催者', value: currentHostValue },
-                );
-                await interaction.message.edit({ embeds: [newEmbed] });
-                await interaction.editReply(
-                    giveaway.joined ? '✅ 抽選に参加しました！' : '✅ 参加を取り消しました。',
-                );
+                await handleGiveawayParticipation(interaction);
                 return;
             }
 

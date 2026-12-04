@@ -4,12 +4,21 @@ import test from 'node:test';
 
 const taskMonitorPath = new URL('../src/lib/taskMonitor.js', import.meta.url);
 
-test('high-frequency giveaway loop reads running giveaways once per cycle', async () => {
-  const source = await readFile(taskMonitorPath, 'utf8');
-  const occurrences = source.match(/get\.allActiveGiveaways\(\)/g) || [];
-  assert.equal(occurrences.length, 1);
-  assert.match(source, /const activeGiveaways = await get\.allActiveGiveaways\(\);/);
-  assert.match(source, /await checkFinishedGiveaways\(client, activeGiveaways, now\);/);
-  assert.match(source, /const remainingGiveaways = activeGiveaways\.filter\(g => new Date\(g\.end_time\) > now\);/);
-  assert.match(source, /await validateActiveGiveaways\(client, remainingGiveaways\);/);
+test('one-minute draw/start loop does not perform housekeeping REST validation', async () => {
+    const source = await readFile(taskMonitorPath, 'utf8');
+    const high = source.slice(source.indexOf('async function runHighFrequencyTasks'), source.indexOf('async function runGiveawayValidation'));
+    assert.equal((high.match(/get\.allActiveGiveaways\(\)/g) || []).length, 1);
+    assert.match(high, /await checkFinishedGiveaways\(client, activeGiveaways, now\);/);
+    assert.match(high, /await checkScheduledGiveaways\(client\);/);
+    assert.doesNotMatch(high, /validateActiveGiveaways/);
+    assert.match(source, /intervalMs: 5 \* 60 \* 1000, run: runGiveawayValidation/);
+});
+
+test('validation only counts confirmed Discord not-found and cannot overwrite an ending giveaway', async () => {
+    const source = await readFile(taskMonitorPath, 'utf8');
+    const validation = source.slice(source.indexOf('async function validateActiveGiveaways'), source.indexOf('async function cleanupOldGiveaways'));
+    assert.doesNotMatch(validation, /\.catch\(\(\) => null\)/);
+    assert.match(validation, /error\.code === 10003 \|\| error\.code === 10008/);
+    assert.match(validation, /status = CASE WHEN validation_fails \+ 1 >= 3 THEN 'ERRORED' ELSE status END/);
+    assert.match(validation, /status = 'RUNNING' AND end_time > NOW\(\)/);
 });

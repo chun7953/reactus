@@ -1,5 +1,6 @@
 import { Client, GatewayIntentBits, Collection, Options, Events, RESTEvents } from 'discord.js';
 import path from 'path';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { fileURLToPath } from 'url';
 import config, { assertRuntimeConfig } from './config.js';
 import { startServer } from './web/server.js';
@@ -10,7 +11,7 @@ import { createGracefulShutdown } from './lib/gracefulShutdown.js';
 import { loadApplicationModules } from './lib/moduleLoader.js';
 import { createRuntimeStatus } from './lib/runtimeStatus.js';
 import { getCommandRegistrationStatus } from './lib/commandRegistration.js';
-import { getProviderTelemetry, providerTelemetry } from './lib/providerTelemetry.js';
+import { getProviderTelemetry, providerTelemetry, isDiscordRestTimeout } from './lib/providerTelemetry.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -46,12 +47,19 @@ client.rest.on(RESTEvents.RateLimited, (data) => {
 });
 
 const runtimeStatus = createRuntimeStatus();
+const eventLoopDelay = monitorEventLoopDelay({ resolution: 100 });
+eventLoopDelay.enable();
 const webServer = startServer({
     client,
     getStatus: () => runtimeStatus.snapshot({
         commandRegistration: getCommandRegistrationStatus(),
         monitoring: getMonitoringStatus(),
         providers: getProviderTelemetry(),
+        runtime: {
+            eventLoopDelayMaxMs: Math.round(eventLoopDelay.max / 1e6),
+            eventLoopDelayP99Ms: Math.round(eventLoopDelay.percentile(99) / 1e6),
+            rssBytes: process.memoryUsage.rss(),
+        },
     }),
 });
 const shutdown = createGracefulShutdown({
@@ -67,6 +75,19 @@ function requestShutdown(reason, exitCode = 0) {
     runtimeStatus.markStopping();
     return shutdown(reason, { exitCode });
 }
+
+// discord.js uses captureRejections: true; a rejected listener can arrive
+// here as a client error rather than as an unhandled promise rejection.
+client.on(Events.Error, error => {
+    if (isDiscordRestTimeout(error)) {
+        providerTelemetry.recordDiscordClientRestTimeout();
+        console.warn('[Discord Client] REST request timed out');
+        return;
+    }
+    console.error('Unhandled Discord client error:', error);
+    logGlobalError(error, 'Discord Client Error');
+    if (!isShuttingDown) void requestShutdown('DISCORD_CLIENT_ERROR', 1);
+});
 
 for (const signal of ['SIGINT', 'SIGTERM']) {
     process.once(signal, () => {

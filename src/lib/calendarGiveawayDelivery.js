@@ -95,9 +95,10 @@ export async function findExistingCalendarGiveawayMessage(channel, deliveryId, s
 
 // One logical calendar item = one durable claim = at most one confirmed post.
 // onMessage persists the associated giveaway row before the claim is finalized.
+// onReady is required publication work, retried by the same durable claim.
 // onPosted is optional best-effort presentation (e.g. adding the message ID).
 export async function deliverCalendarGiveawayItem({
-    pool, channel, notificationKey, slot, startTime, buildPayload, onMessage, onPosted, logger = console,
+    pool, channel, notificationKey, slot, startTime, buildPayload, onMessage, onReady, onPosted, logger = console,
 }) {
     const deliveryId = calendarGiveawayDeliveryId(notificationKey, slot);
     const marker = calendarGiveawayMarker(deliveryId);
@@ -116,6 +117,7 @@ export async function deliverCalendarGiveawayItem({
         enforceNonce: true,
     });
     if (onMessage) await onMessage(message);
+    if (onReady) await onReady(message, marker);
 
     const result = await pool.query(
         `UPDATE calendar_giveaway_posts
