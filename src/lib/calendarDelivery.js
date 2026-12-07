@@ -5,10 +5,13 @@ const CLAIM_TIMEOUT = '5 minutes';
 const HISTORY_PAGE_LIMIT = 100;
 const HISTORY_LOOKBACK_MS = 20 * 60 * 1000;
 
+// Retain the existing physical journal name so rolling deployments and existing
+// giveaway claims share the same durable delivery authority.
+
 // A stable nonce is also a visible recovery marker in the sent embed's footer.
 // Discord only enforces nonce uniqueness for a few minutes, so the database
 // claim and history reconciliation are both required.
-export function calendarGiveawayDeliveryId(notificationKey, slot) {
+export function calendarDeliveryId(notificationKey, slot) {
     return createHash('sha256')
         .update(String(notificationKey))
         .update('\0')
@@ -17,8 +20,27 @@ export function calendarGiveawayDeliveryId(notificationKey, slot) {
         .slice(0, 24);
 }
 
-export function calendarGiveawayMarker(deliveryId) {
+export function calendarDeliveryMarker(deliveryId) {
     return `Reactus投稿: ${deliveryId}`;
+}
+
+// A plain scheduled post keeps its text and attachments; the footer-only
+// embed is the durable recovery identity, not a second copy of the body.
+export function isCalendarDeliveryMarkerEmbed(embed) {
+    const data = embed?.data ?? embed;
+    return Boolean(data && /^Reactus投稿: [a-f0-9]{24}$/.test(data.footer?.text || '')
+        && !data.footer?.icon_url && !data.footer?.proxy_icon_url
+        && Object.keys(data).every(key => ['type', 'footer'].includes(key))
+        && (!data.type || data.type === 'rich'));
+}
+
+export function calendarPostPayload(marker, content, imageFile) {
+    return { content, ...(imageFile ? { files: [imageFile] } : {}), embeds: [{ footer: { text: marker } }] };
+}
+
+export async function hasCalendarDeliveryAttempt(pool, notificationKey, slot) {
+    const result = await pool.query('SELECT 1 FROM calendar_giveaway_posts WHERE delivery_id = $1', [calendarDeliveryId(notificationKey, slot)]);
+    return result.rows.length > 0;
 }
 
 async function claimDelivery(pool, deliveryId, channel) {
@@ -64,13 +86,14 @@ function createdAtMs(message) {
     return Number(BigInt(message.id) >> 22n) + DISCORD_EPOCH_MS;
 }
 
-export async function findExistingCalendarGiveawayMessage(channel, deliveryId, startTime) {
+export async function findExistingCalendarMessage(channel, deliveryId, startTime) {
     if (!channel.messages?.fetch) throw new Error('Discord message history cannot be checked');
     const cutoff = new Date(startTime).getTime() - HISTORY_LOOKBACK_MS;
-    if (!Number.isFinite(cutoff)) throw new Error('Invalid calendar giveaway start time');
+    if (!Number.isFinite(cutoff)) throw new Error('Invalid calendar delivery start time');
 
-    const marker = calendarGiveawayMarker(deliveryId);
+    const marker = calendarDeliveryMarker(deliveryId);
     const botId = channel.client?.user?.id;
+    if (!botId) throw new Error('Discord bot identity cannot be checked');
     let before;
     for (let page = 0; page < HISTORY_PAGE_LIMIT; page += 1) {
         const fetched = await channel.messages.fetch({ limit: 100, ...(before ? { before } : {}) });
@@ -79,8 +102,11 @@ export async function findExistingCalendarGiveawayMessage(channel, deliveryId, s
 
         for (const message of messages) {
             if (createdAtMs(message) < cutoff) return null;
-            if (botId && message.author?.id !== botId) continue;
-            if (message.embeds?.some(embed => String(embed.footer?.text || '').includes(marker))) {
+            if (message.author?.id !== botId) continue;
+            if (message.embeds?.some(embed => {
+                const footer = String(embed.footer?.text || '');
+                return footer === marker || footer === `メッセージID: ${message.id} | ${marker}`;
+            })) {
                 return message;
             }
         }
@@ -97,19 +123,19 @@ export async function findExistingCalendarGiveawayMessage(channel, deliveryId, s
 // onMessage persists the associated giveaway row before the claim is finalized.
 // onReady is required publication work, retried by the same durable claim.
 // onPosted is optional best-effort presentation (e.g. adding the message ID).
-export async function deliverCalendarGiveawayItem({
+export async function deliverCalendarItem({
     pool, channel, notificationKey, slot, startTime, buildPayload, onMessage, onReady, onPosted, logger = console,
 }) {
-    const deliveryId = calendarGiveawayDeliveryId(notificationKey, slot);
-    const marker = calendarGiveawayMarker(deliveryId);
+    const deliveryId = calendarDeliveryId(notificationKey, slot);
+    const marker = calendarDeliveryMarker(deliveryId);
     const claim = await claimDelivery(pool, deliveryId, channel);
     if (claim.state === 'posted') return { skipped: true, messageId: claim.messageId };
     if (claim.state === 'busy') {
-        throw new Error(`Giveaway delivery ${deliveryId} is owned by another active attempt`);
+        throw new Error(`Calendar delivery ${deliveryId} is owned by another active attempt`);
     }
 
     const recovered = claim.state === 'recover'
-        ? await findExistingCalendarGiveawayMessage(channel, deliveryId, startTime)
+        ? await findExistingCalendarMessage(channel, deliveryId, startTime)
         : null;
     const message = recovered || await channel.send({
         ...buildPayload(marker),
@@ -127,14 +153,14 @@ export async function deliverCalendarGiveawayItem({
         [deliveryId, message.id, claim.claimToken],
     );
     if (result.rowCount !== 1) {
-        throw new Error(`Giveaway delivery claim was lost before recording message ${message.id}`);
+        throw new Error(`Calendar delivery claim was lost before recording message ${message.id}`);
     }
 
     if (onPosted) {
         try {
             await onPosted(message, marker);
         } catch (error) {
-            logger.warn(`[TaskMonitor] 抽選メッセージ ${message.id} の表示更新に失敗:`, error);
+            logger.warn(`[TaskMonitor] カレンダーメッセージ ${message.id} の投稿後処理に失敗:`, error);
         }
     }
     return { skipped: false, recovered: Boolean(recovered), messageId: message.id };

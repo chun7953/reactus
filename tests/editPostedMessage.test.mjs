@@ -72,3 +72,10 @@ test('command payload uses ID and optional channel, with required options first'
         ['edit', [['message_id', true], ['body', true], ['channel', false]]],
     ]);
 });
+
+
+test('normal scheduled post remains editable with its footer-only recovery marker', async () => {
+    const f = fixture({ embeds: [{ data: { type: 'rich', footer: { text: 'Reactus投稿: 1234567890abcdef12345678' } } }] });
+    await editPostedMessage({ ...f, mode: 'edit', messageId, body: 'updated' });
+    assert.deepEqual(f.calls, [{ content: 'updated', allowedMentions: { parse: [], repliedUser: false } }]);
+});

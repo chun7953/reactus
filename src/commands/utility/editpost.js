@@ -1,6 +1,7 @@
 import { MessageFlags, PermissionsBitField, SlashCommandBuilder } from 'discord.js';
 import { get } from '../../lib/settingsCache.js';
 import { formatCalendarPostDescription } from '../../lib/calendarDescription.js';
+import { isCalendarDeliveryMarkerEmbed } from '../../lib/calendarDelivery.js';
 
 export async function editPostedMessage({ interaction, mode, messageId, targetChannelId = interaction.channelId, body, lookupAnnouncement = get.announcement }) {
     messageId = String(messageId || '').trim();
@@ -16,7 +17,7 @@ export async function editPostedMessage({ interaction, mode, messageId, targetCh
     }
     const message = await channel.messages.fetch({ message: messageId, force: true });
     if (message.author.id !== interaction.client.user.id || !message.editable || !message.content ||
-        message.webhookId || message.poll || message.components.length || message.embeds.some(embed => embed.data.type === 'rich' || !embed.data.type)) {
+        message.webhookId || message.poll || message.components.length || message.embeds.some(embed => (embed.data.type === 'rich' || !embed.data.type) && !isCalendarDeliveryMarkerEmbed(embed))) {
         return 'Reactus自身が投稿した通常のテキストメッセージのみ編集できます。抽選・投票等は対象外です。';
     }
     const announcement = await lookupAnnouncement(guildId, channelId);
