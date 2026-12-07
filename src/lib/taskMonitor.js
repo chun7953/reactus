@@ -5,8 +5,9 @@ import { initializeSheetsAPI } from './sheetsAPI.js';
 import { get, getDBPool } from './settingsCache.js';
 import { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder } from 'discord.js';
 import { logSystemNotice } from './logger.js';
-import { deliverAndRecordNotification, recordNotification, loadRecordedNotifications } from './notificationDelivery.js';
-import { calendarGiveawayDeliveryId, deliverCalendarGiveawayItem } from './calendarGiveawayDelivery.js';
+import { recordNotification, loadRecordedNotifications } from './notificationDelivery.js';
+import { calendarPostPayload, deliverCalendarItem, hasCalendarDeliveryAttempt } from './calendarDelivery.js';
+import { applyConfiguredAutoReactions } from './autoReactionService.js';
 import {
     claimFinishedGiveaway,
     completeClaimedGiveaway,
@@ -123,13 +124,8 @@ async function checkCalendarEvents(client) {
                     // obey the original ten-minute delivery window.
                     const eventStartTime = new Date(event.start.dateTime || event.start.date);
                     if (eventStartTime.getTime() < now.getTime() - 10 * 60 * 1000) {
-                        if (route.type !== 'giveaway') continue;
-                        const firstItem = calendarGiveawayDeliveryId(notificationKey, 'prize:0');
-                        const existingAttempt = await pool.query(
-                            'SELECT 1 FROM calendar_giveaway_posts WHERE delivery_id = $1',
-                            [firstItem],
-                        );
-                        if (existingAttempt.rows.length === 0) continue;
+                        const firstSlot = route.type === 'giveaway' ? 'prize:0' : 'post';
+                        if (!await hasCalendarDeliveryAttempt(pool, notificationKey, firstSlot)) continue;
                     }
 
                     const eventDescription = route.type === 'post'
@@ -166,7 +162,7 @@ async function checkCalendarEvents(client) {
                             const giveawayChannel = await client.channels.fetch(monitor.channel_id).catch(() => null);
                             if (giveawayChannel) {
                                 for (const [index, prizeInfo] of prizesToCreate.entries()) {
-                                    const delivery = await deliverCalendarGiveawayItem({
+                                    const delivery = await deliverCalendarItem({
                                         pool,
                                         channel: giveawayChannel,
                                         notificationKey,
@@ -194,7 +190,7 @@ async function checkCalendarEvents(client) {
                                 }
                                 if (finalAdditionalMessageText || finalMentionsForSeparatePost || imageFile) {
                                     const content = `${finalMentionsForSeparatePost}\n${finalAdditionalMessageText}`.trim();
-                                    await deliverCalendarGiveawayItem({
+                                    await deliverCalendarItem({
                                         pool,
                                         channel: giveawayChannel,
                                         notificationKey,
@@ -231,9 +227,13 @@ async function checkCalendarEvents(client) {
                         if (finalMentions.trim()) message += `\n\n${finalMentions.trim()}`;
                         const imageFile = await eventImageFile(privateProperties, monitor.guild_id);
                         try {
-                            await deliverAndRecordNotification(pool, notificationKey, () => channel.send(imageFile
-                                ? { content: message, files: [imageFile] }
-                                : message));
+                            await deliverCalendarItem({
+                                pool, channel, notificationKey, slot: 'post',
+                                startTime: event.start.dateTime || event.start.date,
+                                buildPayload: marker => calendarPostPayload(marker, message, imageFile),
+                                onPosted: posted => applyConfiguredAutoReactions(posted),
+                            });
+                            await recordNotification(pool, notificationKey);
                         } catch (sendError) {
                             console.error(`[TaskMonitor ERROR] カレンダーイベント ${event.id} の通知送信に失敗:`, sendError);
                         }
@@ -314,7 +314,7 @@ async function checkScheduledGiveaways(client) {
             } else {
                 endTime = new Date(Date.now() + scheduled.duration_hours * 60 * 60 * 1000);
             }
-            await deliverCalendarGiveawayItem({
+            await deliverCalendarItem({
                 pool,
                 channel,
                 notificationKey: `scheduled:${scheduled.guild_id}:${scheduled.id}`,

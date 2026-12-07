@@ -4,7 +4,7 @@ import pg from 'pg';
 
 const { Client } = pg;
 
-import { deliverCalendarGiveawayItem } from '../src/lib/calendarGiveawayDelivery.js';
+import { deliverCalendarItem } from '../src/lib/calendarDelivery.js';
 
 const testConnectionString = process.env.REACTUS_TEST_DATABASE_URL;
 
@@ -76,7 +76,7 @@ test('PostgreSQL claim journal supports restart recovery and UUID fencing', {
         };
 
         await assert.rejects(
-            deliverCalendarGiveawayItem(firstOptions),
+            deliverCalendarItem(firstOptions),
             /simulated interruption/,
         );
         assert.equal(messages.length, 1);
@@ -92,7 +92,7 @@ test('PostgreSQL claim journal supports restart recovery and UUID fencing', {
             "UPDATE calendar_giveaway_posts SET claimed_at = NOW() - INTERVAL '6 minutes'",
         );
         shouldFail = false;
-        const recovered = await deliverCalendarGiveawayItem(firstOptions);
+        const recovered = await deliverCalendarItem(firstOptions);
         assert.equal(recovered.recovered, true);
         assert.equal(messages.length, 1);
 
@@ -103,7 +103,7 @@ test('PostgreSQL claim journal supports restart recovery and UUID fencing', {
         assert.equal(saved.rows[0].message_id, messages[0].id);
         assert.notEqual(saved.rows[0].claim_token, firstClaim.rows[0].claim_token);
 
-        const repeated = await deliverCalendarGiveawayItem(firstOptions);
+        const repeated = await deliverCalendarItem(firstOptions);
         assert.equal(repeated.skipped, true);
         assert.equal(messages.length, 1);
     } finally {

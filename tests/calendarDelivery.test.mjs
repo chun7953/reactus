@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-    calendarGiveawayDeliveryId,
-    calendarGiveawayMarker,
-    deliverCalendarGiveawayItem,
-    findExistingCalendarGiveawayMessage,
-} from '../src/lib/calendarGiveawayDelivery.js';
+    calendarDeliveryId,
+    calendarDeliveryMarker,
+    calendarPostPayload,
+    isCalendarDeliveryMarkerEmbed,
+    deliverCalendarItem,
+    findExistingCalendarMessage,
+} from '../src/lib/calendarDelivery.js';
 
 const EPOCH = 1420070400000;
 const startTime = new Date('2026-11-06T12:00:00Z');
@@ -78,6 +80,7 @@ function fakeChannel() {
                 author: { id: 'bot-1' },
                 createdTimestamp: Date.now(),
                 embeds: payload.embeds,
+                content: payload.content,
                 nonce: payload.nonce,
                 enforceNonce: payload.enforceNonce,
                 async edit(updated) {
@@ -86,6 +89,7 @@ function fakeChannel() {
                 },
             };
             sent.push(message);
+            if (state.failAfterSend) throw new Error('Discord response timed out after acceptance');
             return message;
         },
         messages: {
@@ -121,8 +125,8 @@ test('one logical prize posts only once across monitor runs', async () => {
     const channel = fakeChannel();
     const args = options(pool, channel);
 
-    const first = await deliverCalendarGiveawayItem(args);
-    const second = await deliverCalendarGiveawayItem(args);
+    const first = await deliverCalendarItem(args);
+    const second = await deliverCalendarItem(args);
     assert.equal(first.skipped, false);
     assert.equal(second.skipped, true);
     assert.equal(second.messageId, first.messageId);
@@ -139,12 +143,12 @@ test('concurrent monitor attempts cannot both send a claimed prize', async () =>
     let unblock;
     channel.state.sendGate = new Promise(resolve => { unblock = resolve; });
 
-    const pending = deliverCalendarGiveawayItem(options(pool, channel));
+    const pending = deliverCalendarItem(options(pool, channel));
     // Wait for the first claim and pending send.
     while (!pool.state.claims.size) await new Promise(resolve => setImmediate(resolve));
 
     await assert.rejects(
-        deliverCalendarGiveawayItem(options(pool, channel)),
+        deliverCalendarItem(options(pool, channel)),
         /owned by another active attempt/,
     );
     unblock();
@@ -157,13 +161,13 @@ test('recovery after a crash following Discord send reuses the posted message', 
     const channel = fakeChannel();
     pool.state.failGiveawayInsert = true;
 
-    await assert.rejects(deliverCalendarGiveawayItem(options(pool, channel)), /database interrupted/);
+    await assert.rejects(deliverCalendarItem(options(pool, channel)), /database interrupted/);
     assert.equal(channel.sent.length, 1);
     assert.equal(pool.state.claims.size, 1);
 
     pool.state.failGiveawayInsert = false;
     pool.state.now += 301_000;
-    const recovered = await deliverCalendarGiveawayItem(options(pool, channel));
+    const recovered = await deliverCalendarItem(options(pool, channel));
     assert.equal(recovered.recovered, true);
     assert.equal(channel.sent.length, 1);
     assert.equal(pool.state.recordedGiveaways.size, 1);
@@ -173,14 +177,14 @@ test('recovery after a crash following Discord send reuses the posted message', 
 test('partial batch preserves its first posted prize on restart', async () => {
     const pool = fakePool();
     const channel = fakeChannel();
-    await deliverCalendarGiveawayItem(options(pool, channel, 'prize:0'));
+    await deliverCalendarItem(options(pool, channel, 'prize:0'));
     pool.state.failGiveawayInsert = true;
-    await assert.rejects(deliverCalendarGiveawayItem(options(pool, channel, 'prize:1')));
+    await assert.rejects(deliverCalendarItem(options(pool, channel, 'prize:1')));
     pool.state.failGiveawayInsert = false;
     pool.state.now += 301_000;
 
-    const first = await deliverCalendarGiveawayItem(options(pool, channel, 'prize:0'));
-    const second = await deliverCalendarGiveawayItem(options(pool, channel, 'prize:1'));
+    const first = await deliverCalendarItem(options(pool, channel, 'prize:0'));
+    const second = await deliverCalendarItem(options(pool, channel, 'prize:1'));
     assert.equal(first.skipped, true);
     assert.equal(second.recovered, true);
     assert.equal(channel.sent.length, 2);
@@ -190,11 +194,11 @@ test('recovery fails closed when Discord history is inaccessible', async () => {
     const pool = fakePool();
     const channel = fakeChannel();
     pool.state.failGiveawayInsert = true;
-    await assert.rejects(deliverCalendarGiveawayItem(options(pool, channel)));
+    await assert.rejects(deliverCalendarItem(options(pool, channel)));
     pool.state.now += 301_000;
     channel.state.failFetch = true;
 
-    await assert.rejects(deliverCalendarGiveawayItem(options(pool, channel)), /history unavailable/);
+    await assert.rejects(deliverCalendarItem(options(pool, channel)), /history unavailable/);
     assert.equal(channel.sent.length, 1);
     assert.equal([...pool.state.claims.values()][0].status, 'CLAIMED');
 });
@@ -207,25 +211,25 @@ test('a completed claim is not replayed after presentation update fails', async 
         logger,
         onPosted() { throw new Error('Discord edit failed'); },
     });
-    const first = await deliverCalendarGiveawayItem(args);
-    const second = await deliverCalendarGiveawayItem(args);
+    const first = await deliverCalendarItem(args);
+    const second = await deliverCalendarItem(args);
     assert.equal(first.skipped, false);
     assert.equal(second.skipped, true);
     assert.equal(channel.sent.length, 1);
 });
 
 test('recovery marker is stable per item but differs between prizes', async () => {
-    const id1 = calendarGiveawayDeliveryId('calendar-event', 'prize:0');
-    const id2 = calendarGiveawayDeliveryId('calendar-event', 'prize:1');
+    const id1 = calendarDeliveryId('calendar-event', 'prize:0');
+    const id2 = calendarDeliveryId('calendar-event', 'prize:1');
     assert.notEqual(id1, id2);
-    assert.equal(id1, calendarGiveawayDeliveryId('calendar-event', 'prize:0'));
-    assert.match(calendarGiveawayMarker(id1), new RegExp(id1));
+    assert.equal(id1, calendarDeliveryId('calendar-event', 'prize:0'));
+    assert.match(calendarDeliveryMarker(id1), new RegExp(id1));
 });
 
 test('history lookup does not mistake another prize for the claimed one', async () => {
     const channel = fakeChannel();
-    await channel.send({ embeds: [{ footer: { text: calendarGiveawayMarker('other-delivery') } }] });
-    assert.equal(await findExistingCalendarGiveawayMessage(channel, 'wanted-delivery', startTime), null);
+    await channel.send({ embeds: [{ footer: { text: calendarDeliveryMarker('other-delivery') } }] });
+    assert.equal(await findExistingCalendarMessage(channel, 'wanted-delivery', startTime), null);
 });
 
 test('stale claim token cannot finalize a delivery after another worker takes ownership', async () => {
@@ -268,7 +272,7 @@ test('required activation runs after persistence and before delivery is finalize
             assert.equal([...pool.state.claims.values()][0].status, 'CLAIMED');
         },
     });
-    await deliverCalendarGiveawayItem(args);
+    await deliverCalendarItem(args);
     assert.equal([...pool.state.claims.values()][0].status, 'POSTED');
 });
 
@@ -284,14 +288,69 @@ test('activation failure remains recoverable without reposting or losing registr
             if (fail) throw new Error('activation edit failed');
         },
     });
-    await assert.rejects(deliverCalendarGiveawayItem(args), /activation edit failed/);
+    await assert.rejects(deliverCalendarItem(args), /activation edit failed/);
     assert.equal([...pool.state.claims.values()][0].status, 'CLAIMED');
     assert.equal(channel.sent.length, 1);
     fail = false;
     pool.state.now += 301_000;
-    assert.equal((await deliverCalendarGiveawayItem(args)).recovered, true);
-    assert.equal((await deliverCalendarGiveawayItem(args)).skipped, true);
+    assert.equal((await deliverCalendarItem(args)).recovered, true);
+    assert.equal((await deliverCalendarItem(args)).skipped, true);
     assert.equal(channel.sent.length, 1);
     assert.equal(pool.state.recordedGiveaways.size, 1);
     assert.equal(activations, 2);
+});
+
+
+test('ordinary calendar post survives ambiguous Discord acceptance across monitor cycles', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    const image = { attachment: Buffer.from('image'), name: 'image.png' };
+    const args = options(pool, channel, 'post', {
+        buildPayload: marker => calendarPostPayload(marker, 'same text', image),
+        onMessage: undefined,
+        onPosted: undefined,
+    });
+    channel.state.failAfterSend = true;
+    await assert.rejects(deliverCalendarItem(args), /timed out after acceptance/);
+    assert.equal(channel.sent.length, 1);
+    assert.equal(channel.sent[0].enforceNonce, true);
+    assert.equal(channel.sent[0].content, 'same text');
+    assert.equal(isCalendarDeliveryMarkerEmbed(channel.sent[0].embeds[0]), true);
+    channel.state.failAfterSend = false;
+    pool.state.now += 600_000;
+    assert.equal((await deliverCalendarItem(args)).recovered, true);
+    assert.equal((await deliverCalendarItem(args)).skipped, true);
+    assert.equal(channel.sent.length, 1);
+    await deliverCalendarItem({ ...args, notificationKey: 'different-event' });
+    assert.equal(channel.sent.length, 2);
+    assert.notEqual(channel.sent[0].nonce, channel.sent[1].nonce);
+});
+
+test('ordinary post finalizes before optional reactions and never repeats on reaction failure', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    let calls = 0;
+    const args = options(pool, channel, 'post', {
+        buildPayload: marker => calendarPostPayload(marker, 'body'),
+        onMessage: undefined,
+        logger: { warn() {} },
+        onPosted() {
+            calls++;
+            assert.equal([...pool.state.claims.values()][0].status, 'POSTED');
+            throw new Error('reaction unavailable');
+        },
+    });
+    await deliverCalendarItem(args);
+    assert.equal((await deliverCalendarItem(args)).skipped, true);
+    assert.equal(calls, 1);
+    assert.equal(channel.sent.length, 1);
+});
+
+test('plain post payload retains the attachment and recognizes only a footer-only delivery marker', () => {
+    const image = { attachment: Buffer.from('image'), name: 'image.png' };
+    const marker = calendarDeliveryMarker(calendarDeliveryId('event', 'post'));
+    const payload = calendarPostPayload(marker, 'body', image);
+    assert.deepEqual(payload.files, [image]);
+    assert.equal(isCalendarDeliveryMarkerEmbed({ data: { type: 'rich', ...payload.embeds[0] } }), true);
+    assert.equal(isCalendarDeliveryMarkerEmbed({ data: { type: 'rich', description: 'giveaway', ...payload.embeds[0] } }), false);
 });

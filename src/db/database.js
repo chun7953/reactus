@@ -130,6 +130,8 @@ async function createTables(db) {
     await db.query(`CREATE TABLE IF NOT EXISTS giveaways ( message_id TEXT PRIMARY KEY, guild_id TEXT NOT NULL, channel_id TEXT NOT NULL, prize TEXT NOT NULL, winner_count INTEGER NOT NULL DEFAULT 1, end_time TIMESTAMP WITH TIME ZONE NOT NULL, status TEXT NOT NULL DEFAULT 'RUNNING', winners TEXT[], participants TEXT[] DEFAULT '{}'::TEXT[], validation_fails INTEGER DEFAULT 0 );`);
     // A calendar event may create several Discord messages. Persist each
     // delivery claim BEFORE sending to survive crashes and parallel workers.
+    // The historical table name is retained to preserve existing prize claims;
+    // normal calendar posts and giveaways now use the same journal.
     await db.query(`CREATE TABLE IF NOT EXISTS calendar_giveaway_posts (
         delivery_id TEXT PRIMARY KEY,
         guild_id TEXT NOT NULL,
