@@ -8,7 +8,6 @@ import {
     isCalendarDeliveryMarkerEmbed,
     deliverCalendarItem,
     findExistingCalendarMessage,
-    reconcileCalendarDeliveryMarkers,
 } from '../src/lib/calendarDelivery.js';
 
 const EPOCH = 1420070400000;
@@ -55,24 +54,7 @@ function fakePool() {
                 if (state.failFinalize) throw new Error('finalize interrupted');
                 claim.status = 'POSTED';
                 claim.message_id = params[1];
-                claim.markerPending = Boolean(params[3]);
                 return { rows: [{ message_id: params[1] }], rowCount: 1 };
-            }
-            if (sql.includes('SET marker_cleanup_due_at = NULL')) {
-                const claim = claims.get(key);
-                assert.equal(claim.status, 'POSTED');
-                assert.equal(claim.message_id, params[1]);
-                claim.markerPending = false;
-                return { rows: [], rowCount: 1 };
-            }
-            if (sql.includes('SELECT delivery_id, guild_id, channel_id, message_id')) {
-                assert.deepEqual(params, [['guild-1']]);
-                return { rows: [...claims].filter(([, c]) => c.status === 'POSTED' && c.markerPending)
-                    .map(([delivery_id, c]) => ({ delivery_id, guild_id: 'guild-1', channel_id: 'channel-1', message_id: c.message_id })) };
-            }
-            if (sql.includes("SET marker_cleanup_due_at = NOW() + INTERVAL '1 day'")) {
-                state.deferred = key;
-                return { rows: [], rowCount: 1 };
             }
             if (sql.includes('INSERT INTO giveaways')) {
                 if (state.failGiveawayInsert) throw new Error('database interrupted after Discord send');
@@ -104,7 +86,8 @@ function fakeChannel() {
                 enforceNonce: payload.enforceNonce,
                 async edit(updated) {
                     if (state.failEdit) throw new Error('edit unavailable');
-                    message.embeds = updated.embeds;
+                    state.edits = (state.edits || 0) + 1;
+                    if (!state.ignoreEdit) message.embeds = updated.embeds;
                     return message;
                 },
             };
@@ -113,9 +96,8 @@ function fakeChannel() {
             return message;
         },
         messages: {
-            async fetch({ limit, before, message } = {}) {
+            async fetch({ limit, before } = {}) {
                 if (state.failFetch) throw new Error('Discord history unavailable');
-                if (message) return sent.find(m => m.id === message);
                 const filtered = sent.filter(m => !before || BigInt(m.id) < BigInt(before));
                 filtered.sort((a, b) => BigInt(a.id) > BigInt(b.id) ? -1 : 1);
                 return new Map(filtered.slice(0, limit || 100).map(m => [m.id, m]));
@@ -344,7 +326,7 @@ test('ordinary calendar post survives ambiguous Discord acceptance across monito
     assert.equal(channel.sent.length, 1);
     assert.deepEqual(channel.sent[0].embeds, []);
     assert.equal(channel.sent[0].content, 'same text');
-    assert.equal([...pool.state.claims.values()][0].markerPending, false);
+    assert.equal(channel.state.edits, 1);
     await deliverCalendarItem({ ...args, notificationKey: 'different-event' });
     assert.equal(channel.sent.length, 2);
     assert.notEqual(channel.sent[0].nonce, channel.sent[1].nonce);
@@ -379,26 +361,34 @@ test('plain post payload retains the attachment and recognizes only a footer-onl
     assert.equal(isCalendarDeliveryMarkerEmbed({ data: { type: 'rich', description: 'giveaway', ...payload.embeds[0] } }), false);
 });
 
-function cleanupClient(channel) {
-    return {
-        user: channel.client.user,
-        guilds: { cache: new Map([['guild-1', {}]]) },
-        channels: { async fetch(id) { assert.equal(id, channel.id); return channel; } },
-    };
-}
-
-test('normal marker remains during failed durable finalization and is removed only after recovery', async () => {
+test('new normal post clears only its own marker after durable finalization', async () => {
     const pool = fakePool();
     const channel = fakeChannel();
     const args = options(pool, channel, 'post', {
-        buildPayload: marker => calendarPostPayload(marker, 'notice'),
+        buildPayload: marker => ({ content: 'notice', embeds: [{ type: 'rich', flags: 0, footer: { text: marker } }] }),
+        onMessage: undefined,
+        onPosted(message) {
+            assert.equal([...pool.state.claims.values()][0].status, 'POSTED');
+            assert.deepEqual(message.embeds, []);
+        },
+    });
+    await deliverCalendarItem(args);
+    assert.equal(channel.sent[0].content, 'notice');
+    assert.deepEqual(channel.sent[0].embeds, []);
+    assert.equal(channel.state.edits, 1);
+});
+
+test('failed finalization retains marker until the same delivery is recovered', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    const args = options(pool, channel, 'supplement', {
+        buildPayload: marker => calendarPostPayload(marker, 'supplement'),
         onMessage: undefined, onPosted: undefined,
     });
     pool.state.failFinalize = true;
     await assert.rejects(deliverCalendarItem(args), /finalize interrupted/);
     assert.equal(isCalendarDeliveryMarkerEmbed(channel.sent[0].embeds[0]), true);
-    await reconcileCalendarDeliveryMarkers(pool, cleanupClient(channel));
-    assert.equal(channel.sent[0].embeds.length, 1);
+    assert.equal(channel.state.edits, undefined);
     pool.state.failFinalize = false;
     pool.state.now += 301_000;
     assert.equal((await deliverCalendarItem(args)).recovered, true);
@@ -406,71 +396,21 @@ test('normal marker remains during failed durable finalization and is removed on
     assert.equal(channel.sent.length, 1);
 });
 
-test('cleanup edit failure preserves POSTED and housekeeping retries only the marker', async () => {
+test('a completed old post is never edited or replayed by subsequent delivery checks', async () => {
     const pool = fakePool();
     const channel = fakeChannel();
     const logger = { warn() {} };
-    const args = options(pool, channel, 'supplement', {
-        buildPayload: marker => calendarPostPayload(marker, 'supplement'),
+    const args = options(pool, channel, 'post', {
+        buildPayload: marker => calendarPostPayload(marker, 'notice'),
         onMessage: undefined, onPosted: undefined, logger,
     });
-    channel.state.failEdit = true;
+    channel.state.ignoreEdit = true;
     await deliverCalendarItem(args);
-    assert.equal([...pool.state.claims.values()][0].markerPending, true);
-    assert.equal((await deliverCalendarItem(args)).skipped, true);
-    await reconcileCalendarDeliveryMarkers(pool, cleanupClient(channel), logger);
-    assert.ok(pool.state.deferred);
-    channel.state.failEdit = false;
-    await reconcileCalendarDeliveryMarkers(pool, cleanupClient(channel));
-    assert.deepEqual(channel.sent[0].embeds, []);
-    assert.equal(channel.sent[0].content, 'supplement');
-    assert.equal([...pool.state.claims.values()][0].markerPending, false);
-    assert.equal(channel.sent.length, 1);
-});
-
-test('backfill does not touch a giveaway, a foreign bot or a mismatched marker', async () => {
-    const pool = fakePool();
-    const channel = fakeChannel();
-    const args = options(pool, channel, 'prize:0', { onPosted: undefined });
-    await deliverCalendarItem(args);
-    const claim = [...pool.state.claims.values()][0];
-    claim.markerPending = true; // legacy POSTED row
-    await reconcileCalendarDeliveryMarkers(pool, cleanupClient(channel));
-    assert.equal(channel.sent[0].embeds[0].description, '抽選テスト');
-    assert.equal(claim.markerPending, false);
-    claim.markerPending = true;
-    channel.sent[0].author.id = 'foreign-bot';
-    await reconcileCalendarDeliveryMarkers(pool, cleanupClient(channel), { warn() {} });
-    assert.equal(claim.markerPending, true);
-    channel.sent[0].author.id = 'bot-1';
-    channel.sent[0].content = 'other';
-    channel.sent[0].embeds = [{ footer: { text: calendarDeliveryMarker('a'.repeat(24)) } }];
-    await reconcileCalendarDeliveryMarkers(pool, cleanupClient(channel));
     assert.equal(channel.sent[0].embeds.length, 1);
-    assert.equal(claim.markerPending, false);
-});
-
-test('existing normal marker is removed without changing message content, attachments or reactions', async () => {
-    const pool = fakePool();
-    const channel = fakeChannel();
-    const args = options(pool, channel, 'post', {
-        buildPayload: marker => calendarPostPayload(marker, 'body'),
-        onMessage: undefined, onPosted: undefined,
-    });
-    const { messageId } = await deliverCalendarItem(args);
-    const message = channel.sent[0];
-    const id = calendarDeliveryId(args.notificationKey, args.slot);
-    message.embeds = [{ footer: { text: calendarDeliveryMarker(id) } }];
-    message.attachments = new Map([['image', {}]]);
-    message.reactions = new Map([['reaction', {}]]);
-    pool.state.claims.get(id).markerPending = true; // legacy POSTED row
-    const attachments = message.attachments;
-    const reactions = message.reactions;
-    await reconcileCalendarDeliveryMarkers(pool, cleanupClient(channel));
-    assert.equal(message.id, messageId);
-    assert.equal(message.content, 'body');
-    assert.equal(message.attachments, attachments);
-    assert.equal(message.reactions, reactions);
-    assert.deepEqual(message.embeds, []);
-    assert.equal(pool.state.claims.get(id).markerPending, false);
+    assert.equal(channel.state.edits, 1);
+    channel.state.ignoreEdit = false;
+    assert.equal((await deliverCalendarItem(args)).skipped, true);
+    assert.equal(channel.sent[0].embeds.length, 1);
+    assert.equal(channel.state.edits, 1);
+    assert.equal(channel.sent.length, 1);
 });

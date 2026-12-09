@@ -6,7 +6,7 @@ import { get, getDBPool } from './settingsCache.js';
 import { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder } from 'discord.js';
 import { logSystemNotice } from './logger.js';
 import { recordNotification, loadRecordedNotifications } from './notificationDelivery.js';
-import { calendarPostPayload, deliverCalendarItem, hasCalendarDeliveryAttempt, reconcileCalendarDeliveryMarkers } from './calendarDelivery.js';
+import { calendarPostPayload, deliverCalendarItem, hasCalendarDeliveryAttempt } from './calendarDelivery.js';
 import { applyConfiguredAutoReactions } from './autoReactionService.js';
 import {
     claimFinishedGiveaway,
@@ -438,9 +438,6 @@ async function runLowFrequencyTasks(client) {
 }
 
 async function runDailyTasks(client) {
-    try {
-        await reconcileCalendarDeliveryMarkers(await getDBPool(), client);
-    } catch (error) { console.error('[TaskMonitor] カレンダー投稿の識別表示削除中にエラー:', error); }
     try {
         await cleanupOldGiveaways();
         const stats = await reconcileCalendarPostAssets(client);
