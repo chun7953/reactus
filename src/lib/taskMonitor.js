@@ -435,12 +435,12 @@ async function runLowFrequencyTasks(client) {
     try {
         await checkCalendarEvents(client);
     } catch (error) { console.error('[TaskMonitor] 低頻度タスクループ中にエラー:', error); }
-}
-
-async function runDailyTasks(client) {
     try {
         await reconcileCalendarDeliveryMarkers(await getDBPool(), client);
     } catch (error) { console.error('[TaskMonitor] カレンダー投稿の識別表示削除中にエラー:', error); }
+}
+
+async function runDailyTasks(client) {
     try {
         await cleanupOldGiveaways();
         const stats = await reconcileCalendarPostAssets(client);

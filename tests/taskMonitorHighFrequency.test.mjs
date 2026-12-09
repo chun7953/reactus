@@ -22,3 +22,13 @@ test('validation only counts confirmed Discord not-found and cannot overwrite an
     assert.match(validation, /status = CASE WHEN validation_fails \+ 1 >= 3 THEN 'ERRORED' ELSE status END/);
     assert.match(validation, /status = 'RUNNING' AND end_time > NOW\(\)/);
 });
+
+
+test('marker backfill runs in existing ten-minute monitor after scheduled posts, not daily', async () => {
+    const source = await readFile(taskMonitorPath, 'utf8');
+    const low = source.slice(source.indexOf('async function runLowFrequencyTasks'), source.indexOf('async function runDailyTasks'));
+    const daily = source.slice(source.indexOf('async function runDailyTasks'), source.indexOf('const monitorController'));
+    assert.match(low, /await checkCalendarEvents\(client\);[\s\S]*await reconcileCalendarDeliveryMarkers\(await getDBPool\(\), client\);/);
+    assert.doesNotMatch(daily, /reconcileCalendarDeliveryMarkers/);
+    assert.match(source, /intervalMs: 10 \* 60 \* 1000, offsetMs: 20_000, run: runLowFrequencyTasks/);
+});

@@ -70,7 +70,7 @@ function fakePool() {
                 return { rows: [...claims].filter(([, c]) => c.status === 'POSTED' && c.markerPending)
                     .map(([delivery_id, c]) => ({ delivery_id, guild_id: 'guild-1', channel_id: 'channel-1', message_id: c.message_id })) };
             }
-            if (sql.includes("SET marker_cleanup_due_at = NOW() + INTERVAL '1 day'")) {
+            if (sql.includes("SET marker_cleanup_due_at = NOW() + INTERVAL '10 minutes'")) {
                 state.deferred = key;
                 return { rows: [], rowCount: 1 };
             }
@@ -104,7 +104,7 @@ function fakeChannel() {
                 enforceNonce: payload.enforceNonce,
                 async edit(updated) {
                     if (state.failEdit) throw new Error('edit unavailable');
-                    message.embeds = updated.embeds;
+                    if (!state.ignoreEdit) message.embeds = updated.embeds;
                     return message;
                 },
             };
@@ -473,4 +473,37 @@ test('existing normal marker is removed without changing message content, attach
     assert.equal(message.reactions, reactions);
     assert.deepEqual(message.embeds, []);
     assert.equal(pool.state.claims.get(id).markerPending, false);
+});
+
+
+test('Discord rich embed with zero provider flags is recognized and removed', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    const args = options(pool, channel, 'post', {
+        buildPayload: marker => ({ content: 'notice', embeds: [{ type: 'rich', flags: 0, footer: { text: marker } }] }),
+        onMessage: undefined, onPosted: undefined,
+    });
+    await deliverCalendarItem(args);
+    assert.deepEqual(channel.sent[0].embeds, []);
+    assert.equal([...pool.state.claims.values()][0].markerPending, false);
+});
+
+test('unconfirmed Discord edit does not complete visual cleanup or resend the post', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    const logger = { warn() {} };
+    const args = options(pool, channel, 'post', {
+        buildPayload: marker => calendarPostPayload(marker, 'notice'),
+        onMessage: undefined, onPosted: undefined, logger,
+    });
+    channel.state.ignoreEdit = true;
+    await deliverCalendarItem(args);
+    assert.equal([...pool.state.claims.values()][0].status, 'POSTED');
+    assert.equal([...pool.state.claims.values()][0].markerPending, true);
+    assert.equal((await deliverCalendarItem(args)).skipped, true);
+    assert.equal((await reconcileCalendarDeliveryMarkers(pool, cleanupClient(channel), logger)).deferred, 1);
+    channel.state.ignoreEdit = false;
+    assert.equal((await reconcileCalendarDeliveryMarkers(pool, cleanupClient(channel), logger)).removed, 1);
+    assert.deepEqual(channel.sent[0].embeds, []);
+    assert.equal(channel.sent.length, 1);
 });

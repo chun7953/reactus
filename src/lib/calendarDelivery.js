@@ -30,7 +30,8 @@ export function isCalendarDeliveryMarkerEmbed(embed) {
     const data = embed?.data ?? embed;
     return Boolean(data && /^Reactus投稿: [a-f0-9]{24}$/.test(data.footer?.text || '')
         && !data.footer?.icon_url && !data.footer?.proxy_icon_url
-        && Object.keys(data).every(key => ['type', 'footer'].includes(key))
+        && Object.keys(data).every(key => ['type', 'footer', 'flags'].includes(key))
+        && (data.flags === undefined || data.flags === 0)
         && (!data.type || data.type === 'rich'));
 }
 
@@ -45,10 +46,15 @@ export function calendarPostPayload(marker, content, imageFile) {
 async function removeStandaloneMarker(message, deliveryId) {
     const marker = calendarDeliveryMarker(deliveryId);
     const embeds = message.embeds ?? [];
-    if (!embeds.some(embed => isCalendarDeliveryMarkerEmbed(embed)
-        && (embed.data ?? embed).footer.text === marker)) return;
-    if (embeds.length !== 1 || (!message.content && !message.attachments?.size)) return;
-    await message.edit({ embeds: [] });
+    const hasMarker = embed => (embed.data ?? embed).footer?.text === marker;
+    if (!embeds.some(hasMarker)) return 'absent';
+    if (embeds.length !== 1 || !isCalendarDeliveryMarkerEmbed(embeds[0])
+        || (!message.content && !message.attachments?.size)) return 'unsupported';
+    const edited = await message.edit({ embeds: [] });
+    if (!Array.isArray(edited?.embeds) || edited.embeds.some(hasMarker)) {
+        throw new Error('Discord did not confirm calendar marker removal');
+    }
+    return 'removed';
 }
 
 async function markCleanupDone(pool, deliveryId, messageId) {
@@ -72,6 +78,7 @@ export async function reconcileCalendarDeliveryMarkers(pool, client, logger = co
          ORDER BY marker_cleanup_due_at, delivery_id LIMIT 25`,
         [guildIds],
     );
+    const stats = { removed: 0, absent: 0, unsupported: 0, missing: 0, deferred: 0 };
     for (const row of rows) {
         try {
             const channel = await client.channels.fetch(row.channel_id, { force: true });
@@ -83,25 +90,30 @@ export async function reconcileCalendarDeliveryMarkers(pool, client, logger = co
             if (message.id !== row.message_id || message.author?.id !== client.user?.id) {
                 throw new Error('Calendar marker cleanup message cannot be verified');
             }
-            await removeStandaloneMarker(message, row.delivery_id);
+            const outcome = await removeStandaloneMarker(message, row.delivery_id);
             await markCleanupDone(pool, row.delivery_id, row.message_id);
+            stats[outcome]++;
         } catch (error) {
             if (error.code === 10003 || error.code === 10008) {
                 await markCleanupDone(pool, row.delivery_id, row.message_id);
+                stats.missing++;
                 continue;
             }
             // Move a failed row behind the other pending rows, without ever
             // replaying the delivery or dropping its journal record.
             await pool.query(
                 `UPDATE calendar_giveaway_posts
-                 SET marker_cleanup_due_at = NOW() + INTERVAL '1 day'
+                 SET marker_cleanup_due_at = NOW() + INTERVAL '10 minutes'
                  WHERE delivery_id = $1 AND message_id = $2 AND status = 'POSTED'
                    AND marker_cleanup_due_at IS NOT NULL`,
                 [row.delivery_id, row.message_id],
             );
+            stats.deferred++;
             logger.warn(`[TaskMonitor] カレンダー投稿 ${row.message_id} の識別表示削除を保留:`, error);
         }
     }
+    if (rows.length) logger.info?.('[TaskMonitor] カレンダー投稿の識別表示整理:', stats);
+    return stats;
 }
 
 export async function hasCalendarDeliveryAttempt(pool, notificationKey, slot) {
@@ -233,8 +245,9 @@ export async function deliverCalendarItem({
     }
     if (cleanupMarker) {
         try {
-            await removeStandaloneMarker(message, deliveryId);
+            const outcome = await removeStandaloneMarker(message, deliveryId);
             await markCleanupDone(pool, deliveryId, message.id);
+            if (outcome === 'unsupported') logger.warn(`[TaskMonitor] カレンダー投稿 ${message.id} の識別表示は安全に削除できない形式です。`);
         } catch (error) {
             // The POSTED row remains authoritative; housekeeping retries only
             // the visual cleanup, never the Discord send.
