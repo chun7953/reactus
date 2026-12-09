@@ -141,6 +141,8 @@ async function createTables(db) {
         claim_token UUID NOT NULL,
         message_id TEXT
     );`);
+    await db.query(`ALTER TABLE calendar_giveaway_posts ADD COLUMN IF NOT EXISTS marker_cleanup_due_at TIMESTAMPTZ DEFAULT NOW();`);
+    await db.query(`CREATE INDEX IF NOT EXISTS calendar_delivery_marker_cleanup_idx ON calendar_giveaway_posts (marker_cleanup_due_at) WHERE status = 'POSTED' AND marker_cleanup_due_at IS NOT NULL;`);
     await db.query(`ALTER TABLE calendar_giveaway_posts ENABLE ROW LEVEL SECURITY;`);
     await db.query(`CREATE TABLE IF NOT EXISTS scheduled_giveaways ( id SERIAL PRIMARY KEY, guild_id TEXT NOT NULL, prize TEXT NOT NULL, winner_count INTEGER NOT NULL DEFAULT 1, giveaway_channel_id TEXT NOT NULL, start_time TIMESTAMP WITH TIME ZONE, duration_hours NUMERIC, end_time TIMESTAMP WITH TIME ZONE, schedule_cron TEXT, confirmation_channel_id TEXT, confirmation_role_id TEXT );`);
     await db.query(`CREATE TABLE IF NOT EXISTS calendar_post_assets ( id UUID PRIMARY KEY, guild_id TEXT NOT NULL, filename TEXT NOT NULL, content_type TEXT NOT NULL, size_bytes INTEGER NOT NULL, data BYTEA NOT NULL, created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP NOT NULL, calendar_id TEXT, event_id TEXT, last_verified_at TIMESTAMP WITH TIME ZONE, last_checked_at TIMESTAMP WITH TIME ZONE, missing_since TIMESTAMP WITH TIME ZONE );`);
