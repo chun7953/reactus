@@ -63,8 +63,7 @@ test('PostgreSQL claim journal supports restart recovery and UUID fencing', {
                 status TEXT NOT NULL DEFAULT 'CLAIMED',
                 claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                 claim_token UUID NOT NULL,
-                message_id TEXT,
-                marker_cleanup_due_at TIMESTAMPTZ DEFAULT NOW()
+                message_id TEXT
             )
         `);
 
