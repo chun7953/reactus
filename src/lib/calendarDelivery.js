@@ -8,7 +8,7 @@ const HISTORY_LOOKBACK_MS = 20 * 60 * 1000;
 // Retain the existing physical journal name so rolling deployments and existing
 // giveaway claims share the same durable delivery authority.
 
-// A stable nonce is also a visible recovery marker in the sent embed's footer.
+// A stable nonce is also a temporary recovery marker in the sent embed's footer.
 // Discord only enforces nonce uniqueness for a few minutes, so the database
 // claim and history reconciliation are both required.
 export function calendarDeliveryId(notificationKey, slot) {
@@ -36,6 +36,72 @@ export function isCalendarDeliveryMarkerEmbed(embed) {
 
 export function calendarPostPayload(marker, content, imageFile) {
     return { content, ...(imageFile ? { files: [imageFile] } : {}), embeds: [{ footer: { text: marker } }] };
+}
+
+// Never edit a message that has not been durably finalized. Callers use the
+// POSTED journal row (or the successful fenced UPDATE) as their authority.
+// Only the standalone internal embed is removed; giveaway embeds and other
+// embeds are left intact, including Discord-generated link previews.
+async function removeStandaloneMarker(message, deliveryId) {
+    const marker = calendarDeliveryMarker(deliveryId);
+    const embeds = message.embeds ?? [];
+    if (!embeds.some(embed => isCalendarDeliveryMarkerEmbed(embed)
+        && (embed.data ?? embed).footer.text === marker)) return;
+    if (embeds.length !== 1 || (!message.content && !message.attachments?.size)) return;
+    await message.edit({ embeds: [] });
+}
+
+async function markCleanupDone(pool, deliveryId, messageId) {
+    await pool.query(
+        `UPDATE calendar_giveaway_posts SET marker_cleanup_due_at = NULL
+         WHERE delivery_id = $1 AND message_id = $2 AND status = 'POSTED'`,
+        [deliveryId, messageId],
+    );
+}
+
+// Existing housekeeping owns the bounded retry/backfill, not the send loop.
+// Never scan channel history or access a guild the bot is no longer in.
+export async function reconcileCalendarDeliveryMarkers(pool, client, logger = console) {
+    const guildIds = [...client.guilds.cache.keys()];
+    if (!guildIds.length) return;
+    const { rows } = await pool.query(
+        `SELECT delivery_id, guild_id, channel_id, message_id
+         FROM calendar_giveaway_posts
+         WHERE status = 'POSTED' AND message_id IS NOT NULL
+           AND marker_cleanup_due_at <= NOW() AND guild_id = ANY($1::text[])
+         ORDER BY marker_cleanup_due_at, delivery_id LIMIT 25`,
+        [guildIds],
+    );
+    for (const row of rows) {
+        try {
+            const channel = await client.channels.fetch(row.channel_id, { force: true });
+            if (!channel || channel.guildId !== row.guild_id || !channel.messages?.fetch
+                || !client.guilds.cache.has(row.guild_id)) {
+                throw new Error('Calendar marker cleanup channel cannot be verified');
+            }
+            const message = await channel.messages.fetch({ message: row.message_id, force: true });
+            if (message.id !== row.message_id || message.author?.id !== client.user?.id) {
+                throw new Error('Calendar marker cleanup message cannot be verified');
+            }
+            await removeStandaloneMarker(message, row.delivery_id);
+            await markCleanupDone(pool, row.delivery_id, row.message_id);
+        } catch (error) {
+            if (error.code === 10003 || error.code === 10008) {
+                await markCleanupDone(pool, row.delivery_id, row.message_id);
+                continue;
+            }
+            // Move a failed row behind the other pending rows, without ever
+            // replaying the delivery or dropping its journal record.
+            await pool.query(
+                `UPDATE calendar_giveaway_posts
+                 SET marker_cleanup_due_at = NOW() + INTERVAL '1 day'
+                 WHERE delivery_id = $1 AND message_id = $2 AND status = 'POSTED'
+                   AND marker_cleanup_due_at IS NOT NULL`,
+                [row.delivery_id, row.message_id],
+            );
+            logger.warn(`[TaskMonitor] カレンダー投稿 ${row.message_id} の識別表示削除を保留:`, error);
+        }
+    }
 }
 
 export async function hasCalendarDeliveryAttempt(pool, notificationKey, slot) {
@@ -145,12 +211,14 @@ export async function deliverCalendarItem({
     if (onMessage) await onMessage(message);
     if (onReady) await onReady(message, marker);
 
+    const cleanupMarker = slot === 'post' || slot === 'supplement';
     const result = await pool.query(
         `UPDATE calendar_giveaway_posts
-         SET status = 'POSTED', message_id = $2
+         SET status = 'POSTED', message_id = $2,
+             marker_cleanup_due_at = CASE WHEN $4::boolean THEN NOW() ELSE NULL END
          WHERE delivery_id = $1 AND status = 'CLAIMED' AND claim_token = $3
          RETURNING message_id`,
-        [deliveryId, message.id, claim.claimToken],
+        [deliveryId, message.id, claim.claimToken, cleanupMarker],
     );
     if (result.rowCount !== 1) {
         throw new Error(`Calendar delivery claim was lost before recording message ${message.id}`);
@@ -161,6 +229,16 @@ export async function deliverCalendarItem({
             await onPosted(message, marker);
         } catch (error) {
             logger.warn(`[TaskMonitor] カレンダーメッセージ ${message.id} の投稿後処理に失敗:`, error);
+        }
+    }
+    if (cleanupMarker) {
+        try {
+            await removeStandaloneMarker(message, deliveryId);
+            await markCleanupDone(pool, deliveryId, message.id);
+        } catch (error) {
+            // The POSTED row remains authoritative; housekeeping retries only
+            // the visual cleanup, never the Discord send.
+            logger.warn(`[TaskMonitor] カレンダー投稿 ${message.id} の識別表示削除に失敗:`, error);
         }
     }
     return { skipped: false, recovered: Boolean(recovered), messageId: message.id };
