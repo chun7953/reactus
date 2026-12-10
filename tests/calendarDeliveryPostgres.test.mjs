@@ -4,7 +4,7 @@ import pg from 'pg';
 
 const { Client } = pg;
 
-import { deliverCalendarItem } from '../src/lib/calendarDelivery.js';
+import { calendarPostPayload, deliverCalendarItem } from '../src/lib/calendarDelivery.js';
 
 const testConnectionString = process.env.REACTUS_TEST_DATABASE_URL;
 
@@ -106,6 +106,24 @@ test('PostgreSQL claim journal supports restart recovery and UUID fencing', {
         const repeated = await deliverCalendarItem(firstOptions);
         assert.equal(repeated.skipped, true);
         assert.equal(messages.length, 1);
+
+        // A plain delivery intentionally has no durable Discord-side marker.
+        // The same database fence must not be reclaimed after an uncertain send.
+        const plain = {
+            ...options,
+            slot: 'post',
+            buildPayload: () => calendarPostPayload('plain'),
+            onPosted: undefined,
+            onMessage() { throw new Error('interrupted plain delivery'); },
+        };
+        await assert.rejects(deliverCalendarItem(plain), /interrupted plain delivery/);
+        assert.equal(messages.length, 2);
+        await db.query("UPDATE calendar_giveaway_posts SET claimed_at = NOW() - INTERVAL '6 minutes' WHERE status = 'CLAIMED'");
+        await assert.rejects(deliverCalendarItem(plain), /unconfirmed/);
+        assert.equal(messages.length, 2);
+        const pending = await db.query("SELECT status, message_id FROM calendar_giveaway_posts WHERE status = 'CLAIMED'");
+        assert.equal(pending.rowCount, 1);
+        assert.equal(pending.rows[0].message_id, null);
     } finally {
         await db.end();
     }

@@ -196,7 +196,7 @@ async function checkCalendarEvents(client) {
                                         notificationKey,
                                         slot: 'supplement',
                                         startTime: event.start.dateTime || event.start.date,
-                                        buildPayload: marker => calendarPostPayload(marker, content || undefined, imageFile),
+                                        buildPayload: () => calendarPostPayload(content, imageFile),
                                     });
                                 }
                                 await recordNotification(pool, notificationKey);
@@ -226,7 +226,7 @@ async function checkCalendarEvents(client) {
                             await deliverCalendarItem({
                                 pool, channel, notificationKey, slot: 'post',
                                 startTime: event.start.dateTime || event.start.date,
-                                buildPayload: marker => calendarPostPayload(marker, message, imageFile),
+                                buildPayload: () => calendarPostPayload(message, imageFile),
                                 onPosted: posted => applyConfiguredAutoReactions(posted),
                             });
                             await recordNotification(pool, notificationKey);

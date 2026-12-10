@@ -8,9 +8,9 @@ const HISTORY_LOOKBACK_MS = 20 * 60 * 1000;
 // Retain the existing physical journal name so rolling deployments and existing
 // giveaway claims share the same durable delivery authority.
 
-// A stable nonce is also a temporary recovery marker in the sent embed's footer.
-// Discord only enforces nonce uniqueness for a few minutes, so the database
-// claim and history reconciliation are both required.
+// Discord enforces nonce uniqueness only for a few minutes. Giveaways have
+// an existing rich embed for exact history recovery; plain messages deliberately
+// carry no visible recovery marker and never replay an unconfirmed claim.
 export function calendarDeliveryId(notificationKey, slot) {
     return createHash('sha256')
         .update(String(notificationKey))
@@ -24,8 +24,8 @@ export function calendarDeliveryMarker(deliveryId) {
     return `Reactus投稿: ${deliveryId}`;
 }
 
-// A plain scheduled post keeps its text and attachments; the footer-only
-// embed is the durable recovery identity, not a second copy of the body.
+// Legacy plain-message markers remain recognizable for the existing manual
+// editpost command. New plain deliveries never author these embeds.
 export function isCalendarDeliveryMarkerEmbed(embed) {
     const data = embed?.data ?? embed;
     return Boolean(data && /^Reactus投稿: [a-f0-9]{24}$/.test(data.footer?.text || '')
@@ -35,8 +35,8 @@ export function isCalendarDeliveryMarkerEmbed(embed) {
         && (!data.type || data.type === 'rich'));
 }
 
-export function calendarPostPayload(marker, content, imageFile) {
-    return { content, ...(imageFile ? { files: [imageFile] } : {}), embeds: [{ footer: { text: marker } }] };
+export function calendarPostPayload(content, imageFile) {
+    return { ...(content ? { content } : {}), ...(imageFile ? { files: [imageFile] } : {}) };
 }
 
 export async function hasCalendarDeliveryAttempt(pool, notificationKey, slot) {
@@ -44,7 +44,7 @@ export async function hasCalendarDeliveryAttempt(pool, notificationKey, slot) {
     return result.rows.length > 0;
 }
 
-async function claimDelivery(pool, deliveryId, channel) {
+async function claimDelivery(pool, deliveryId, channel, recoverable) {
     const claimToken = randomUUID();
     const inserted = await pool.query(
         `INSERT INTO calendar_giveaway_posts (delivery_id, guild_id, channel_id, claim_token)
@@ -59,17 +59,19 @@ async function claimDelivery(pool, deliveryId, channel) {
 
     // The claim is durable across processes. Do not treat a not-yet-expired
     // claim as a failure and send again from another worker.
-    const recovered = await pool.query(
-        `UPDATE calendar_giveaway_posts
-         SET claimed_at = NOW(), claim_token = $4
-         WHERE delivery_id = $1 AND guild_id = $2 AND channel_id = $3
-           AND status = 'CLAIMED'
-           AND claimed_at < NOW() - INTERVAL '${CLAIM_TIMEOUT}'
-         RETURNING claim_token`,
-        [deliveryId, channel.guildId, channel.id, claimToken],
-    );
-    if (recovered.rows.length > 0) {
-        return { state: 'recover', claimToken: recovered.rows[0].claim_token };
+    if (recoverable) {
+        const recovered = await pool.query(
+            `UPDATE calendar_giveaway_posts
+             SET claimed_at = NOW(), claim_token = $4
+             WHERE delivery_id = $1 AND guild_id = $2 AND channel_id = $3
+               AND status = 'CLAIMED'
+               AND claimed_at < NOW() - INTERVAL '${CLAIM_TIMEOUT}'
+             RETURNING claim_token`,
+            [deliveryId, channel.guildId, channel.id, claimToken],
+        );
+        if (recovered.rows.length > 0) {
+            return { state: 'recover', claimToken: recovered.rows[0].claim_token };
+        }
     }
 
     const existing = await pool.query(
@@ -79,7 +81,9 @@ async function claimDelivery(pool, deliveryId, channel) {
     if (existing.rows[0]?.status === 'POSTED') {
         return { state: 'posted', messageId: existing.rows[0].message_id };
     }
-    return { state: 'busy' };
+    // For plain sends, CLAIMED without a committed message ID is uncertain.
+    // Never treat elapsed time as proof that Discord did not accept the send.
+    return { state: recoverable ? 'busy' : 'unconfirmed' };
 }
 
 function createdAtMs(message) {
@@ -128,9 +132,16 @@ export async function deliverCalendarItem({
     pool, channel, notificationKey, slot, startTime, buildPayload, onMessage, onReady, onPosted, logger = console,
 }) {
     const deliveryId = calendarDeliveryId(notificationKey, slot);
-    const marker = calendarDeliveryMarker(deliveryId);
-    const claim = await claimDelivery(pool, deliveryId, channel);
+    const plain = slot === 'post' || slot === 'supplement';
+    const marker = plain ? undefined : calendarDeliveryMarker(deliveryId);
+    // Construct the payload before the durable claim, so a local construction
+    // failure cannot strand a claim for a request that was never attempted.
+    const payload = buildPayload(marker);
+    const claim = await claimDelivery(pool, deliveryId, channel, !plain);
     if (claim.state === 'posted') return { skipped: true, messageId: claim.messageId };
+    if (claim.state === 'unconfirmed') {
+        throw new Error(`Plain calendar delivery ${deliveryId} is unconfirmed; automatic resend is disabled to prevent duplicates`);
+    }
     if (claim.state === 'busy') {
         throw new Error(`Calendar delivery ${deliveryId} is owned by another active attempt`);
     }
@@ -139,7 +150,7 @@ export async function deliverCalendarItem({
         ? await findExistingCalendarMessage(channel, deliveryId, startTime)
         : null;
     const message = recovered || await channel.send({
-        ...buildPayload(marker),
+        ...payload,
         nonce: deliveryId,
         enforceNonce: true,
     });
@@ -155,25 +166,6 @@ export async function deliverCalendarItem({
     );
     if (result.rowCount !== 1) {
         throw new Error(`Calendar delivery claim was lost before recording message ${message.id}`);
-    }
-
-    // Only the message delivered by this invocation is edited. The durable
-    // POSTED row is already committed, so recovery cannot replay this post.
-    // No historic-message scan, cleanup journal, or periodic retry.
-    if (slot === 'post' || slot === 'supplement') {
-        try {
-            // Both plain slots author exactly one embed: the recovery marker.
-            // Set the authored embed list to its intended final value rather
-            // than infer ownership from Discord's response metadata, cached
-            // content/attachments, or the number of generated link previews.
-            const edited = await message.edit({ embeds: [] });
-            if (!Array.isArray(edited?.embeds)
-                || edited.embeds.some(embed => (embed.data ?? embed).footer?.text === marker)) {
-                throw new Error('Discord did not confirm calendar marker removal');
-            }
-        } catch (error) {
-            logger.warn(`[TaskMonitor] カレンダー投稿 ${message.id} の識別表示削除に失敗:`, error);
-        }
     }
 
     if (onPosted) {

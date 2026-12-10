@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { Embed } from 'discord.js';
 
 import {
     calendarDeliveryId,
@@ -77,12 +76,14 @@ function fakeChannel() {
         state, sent,
         async send(payload) {
             if (state.sendGate) await state.sendGate;
+            if (state.failBeforeSend) throw new Error('request failed before acceptance');
+            state.lastPayload = payload;
             const message = {
                 id: newSnowflake(),
                 author: { id: 'bot-1' },
                 createdTimestamp: Date.now(),
-                embeds: state.responseEmbeds ? state.responseEmbeds(payload.embeds) : payload.embeds,
-                content: state.omitResponseContent ? undefined : payload.content,
+                embeds: payload.embeds ?? [],
+                content: payload.content,
                 attachments: new Map((payload.files ?? []).map((file, index) => [index, file])),
                 nonce: payload.nonce,
                 enforceNonce: payload.enforceNonce,
@@ -307,32 +308,101 @@ test('activation failure remains recoverable without reposting or losing registr
 });
 
 
-test('ordinary calendar post survives ambiguous Discord acceptance across monitor cycles', async () => {
+test('plain calendar post has no authored embed, no edit, and preserves attachments and nonce', async () => {
     const pool = fakePool();
     const channel = fakeChannel();
     const image = { attachment: Buffer.from('image'), name: 'image.png' };
     const args = options(pool, channel, 'post', {
-        buildPayload: marker => calendarPostPayload(marker, 'same text', image),
+        buildPayload: () => calendarPostPayload('same text', image),
         onMessage: undefined,
-        onPosted: undefined,
+        onPosted(message) {
+            assert.equal([...pool.state.claims.values()][0].status, 'POSTED');
+            assert.equal(message.content, 'same text');
+        },
     });
-    channel.state.failAfterSend = true;
-    await assert.rejects(deliverCalendarItem(args), /timed out after acceptance/);
-    assert.equal(channel.sent.length, 1);
-    assert.equal(channel.sent[0].enforceNonce, true);
+    const result = await deliverCalendarItem(args);
+    assert.equal(result.skipped, false);
+    assert.equal(Object.hasOwn(channel.state.lastPayload, 'embeds'), false);
     assert.equal(channel.sent[0].content, 'same text');
-    assert.equal(isCalendarDeliveryMarkerEmbed(channel.sent[0].embeds[0]), true);
-    channel.state.failAfterSend = false;
-    pool.state.now += 600_000;
-    assert.equal((await deliverCalendarItem(args)).recovered, true);
+    assert.equal(channel.sent[0].attachments.get(0), image);
+    assert.equal(channel.sent[0].enforceNonce, true);
+    assert.equal(channel.state.edits, undefined);
     assert.equal((await deliverCalendarItem(args)).skipped, true);
     assert.equal(channel.sent.length, 1);
-    assert.deepEqual(channel.sent[0].embeds, []);
-    assert.equal(channel.sent[0].content, 'same text');
-    assert.equal(channel.state.edits, 1);
     await deliverCalendarItem({ ...args, notificationKey: 'different-event' });
     assert.equal(channel.sent.length, 2);
     assert.notEqual(channel.sent[0].nonce, channel.sent[1].nonce);
+});
+
+test('plain delivery with ambiguous acceptance never reclaims or resends, even after nonce expiry', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    const args = options(pool, channel, 'post', {
+        buildPayload: () => calendarPostPayload('same text'),
+        onMessage: undefined, onPosted: undefined,
+    });
+    channel.state.failAfterSend = true;
+    await assert.rejects(deliverCalendarItem(args), /timed out after acceptance/);
+    const claim = [...pool.state.claims.values()][0];
+    const token = claim.claim_token;
+    assert.equal(claim.status, 'CLAIMED');
+    channel.state.failAfterSend = false;
+    channel.state.failFetch = true;
+    pool.state.now += 600_000;
+    await assert.rejects(deliverCalendarItem(args), /unconfirmed; automatic resend is disabled/);
+    assert.equal(claim.claim_token, token);
+    assert.equal(claim.status, 'CLAIMED');
+    assert.equal(channel.sent.length, 1);
+    assert.deepEqual(channel.sent[0].embeds, []);
+    assert.equal(channel.state.edits, undefined);
+});
+
+test('plain delivery never claims success or replays when send actually failed before acceptance', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    const args = options(pool, channel, 'supplement', {
+        buildPayload: () => calendarPostPayload('notice'),
+        onMessage: undefined, onPosted: undefined,
+    });
+    channel.state.failBeforeSend = true;
+    await assert.rejects(deliverCalendarItem(args), /failed before acceptance/);
+    channel.state.failBeforeSend = false;
+    pool.state.now += 600_000;
+    await assert.rejects(deliverCalendarItem(args), /unconfirmed/);
+    assert.equal(channel.sent.length, 0);
+    assert.equal([...pool.state.claims.values()][0].status, 'CLAIMED');
+});
+
+test('plain delivery after database finalization failure never resends or edits', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    const args = options(pool, channel, 'post', {
+        buildPayload: () => calendarPostPayload('notice'),
+        onMessage: undefined, onPosted: undefined,
+    });
+    pool.state.failFinalize = true;
+    await assert.rejects(deliverCalendarItem(args), /finalize interrupted/);
+    pool.state.failFinalize = false;
+    pool.state.now += 600_000;
+    await assert.rejects(deliverCalendarItem(args), /unconfirmed/);
+    assert.equal(channel.sent.length, 1);
+    assert.equal(channel.state.edits, undefined);
+    assert.deepEqual(channel.sent[0].embeds, []);
+    assert.equal([...pool.state.claims.values()][0].status, 'CLAIMED');
+});
+
+test('payload construction failure does not strand a plain delivery claim', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    const args = options(pool, channel, 'post', {
+        buildPayload() { throw new Error('local construction failed'); },
+        onMessage: undefined, onPosted: undefined,
+    });
+    await assert.rejects(deliverCalendarItem(args), /local construction failed/);
+    assert.equal(pool.state.claims.size, 0);
+    assert.equal(channel.sent.length, 0);
+    await deliverCalendarItem({ ...args, buildPayload: () => calendarPostPayload('notice') });
+    assert.equal(channel.sent.length, 1);
 });
 
 test('ordinary post finalizes before optional reactions and never repeats on reaction failure', async () => {
@@ -340,7 +410,7 @@ test('ordinary post finalizes before optional reactions and never repeats on rea
     const channel = fakeChannel();
     let calls = 0;
     const args = options(pool, channel, 'post', {
-        buildPayload: marker => calendarPostPayload(marker, 'body'),
+        buildPayload: () => calendarPostPayload('body'),
         onMessage: undefined,
         logger: { warn() {} },
         onPosted() {
@@ -353,103 +423,14 @@ test('ordinary post finalizes before optional reactions and never repeats on rea
     assert.equal((await deliverCalendarItem(args)).skipped, true);
     assert.equal(calls, 1);
     assert.equal(channel.sent.length, 1);
+    assert.equal(channel.state.edits, undefined);
 });
 
-test('plain post payload retains the attachment and recognizes only a footer-only delivery marker', () => {
+test('plain text and image-only payloads contain no marker; legacy manual edit recognition remains', () => {
     const image = { attachment: Buffer.from('image'), name: 'image.png' };
     const marker = calendarDeliveryMarker(calendarDeliveryId('event', 'post'));
-    const payload = calendarPostPayload(marker, 'body', image);
-    assert.deepEqual(payload.files, [image]);
-    assert.equal(isCalendarDeliveryMarkerEmbed({ data: { type: 'rich', ...payload.embeds[0] } }), true);
-    assert.equal(isCalendarDeliveryMarkerEmbed({ data: { type: 'rich', description: 'giveaway', ...payload.embeds[0] } }), false);
-});
-
-test('new normal post clears only its own marker after durable finalization', async () => {
-    const pool = fakePool();
-    const channel = fakeChannel();
-    const args = options(pool, channel, 'post', {
-        buildPayload: marker => ({ content: 'notice', embeds: [{ type: 'rich', flags: 0, footer: { text: marker } }] }),
-        onMessage: undefined,
-        onPosted(message) {
-            assert.equal([...pool.state.claims.values()][0].status, 'POSTED');
-            assert.deepEqual(message.embeds, []);
-        },
-    });
-    await deliverCalendarItem(args);
-    assert.equal(channel.sent[0].content, 'notice');
-    assert.deepEqual(channel.sent[0].embeds, []);
-    assert.equal(channel.state.edits, 1);
-});
-
-test('failed finalization retains marker until the same delivery is recovered', async () => {
-    const pool = fakePool();
-    const channel = fakeChannel();
-    const args = options(pool, channel, 'supplement', {
-        buildPayload: marker => calendarPostPayload(marker, 'supplement'),
-        onMessage: undefined, onPosted: undefined,
-    });
-    pool.state.failFinalize = true;
-    await assert.rejects(deliverCalendarItem(args), /finalize interrupted/);
-    assert.equal(isCalendarDeliveryMarkerEmbed(channel.sent[0].embeds[0]), true);
-    assert.equal(channel.state.edits, undefined);
-    pool.state.failFinalize = false;
-    pool.state.now += 301_000;
-    assert.equal((await deliverCalendarItem(args)).recovered, true);
-    assert.deepEqual(channel.sent[0].embeds, []);
-    assert.equal(channel.sent.length, 1);
-});
-
-test('a completed old post is never edited or replayed by subsequent delivery checks', async () => {
-    const pool = fakePool();
-    const channel = fakeChannel();
-    const logger = { warn() {} };
-    const args = options(pool, channel, 'post', {
-        buildPayload: marker => calendarPostPayload(marker, 'notice'),
-        onMessage: undefined, onPosted: undefined, logger,
-    });
-    channel.state.ignoreEdit = true;
-    await deliverCalendarItem(args);
-    assert.equal(channel.sent[0].embeds.length, 1);
-    assert.equal(channel.state.edits, 1);
-    channel.state.ignoreEdit = false;
-    assert.equal((await deliverCalendarItem(args)).skipped, true);
-    assert.equal(channel.sent[0].embeds.length, 1);
-    assert.equal(channel.state.edits, 1);
-    assert.equal(channel.sent.length, 1);
-});
-
-test('normal delivery does not infer cleanup eligibility from Discord embed metadata or previews', async () => {
-    const pool = fakePool();
-    const channel = fakeChannel();
-    channel.state.responseEmbeds = embeds => [
-        new Embed({ type: 'rich', flags: 0, id: 'provider-metadata', ...embeds[0] }),
-        new Embed({ type: 'link', url: 'https://example.com' }),
-    ];
-    const image = { attachment: Buffer.from('image'), name: 'image.png' };
-    const args = options(pool, channel, 'post', {
-        buildPayload: marker => calendarPostPayload(marker, 'notice https://example.com', image),
-        onMessage: undefined, onPosted: undefined,
-    });
-    await deliverCalendarItem(args);
-    assert.deepEqual(channel.state.lastEdit, { embeds: [] });
-    assert.deepEqual(channel.sent[0].embeds, []);
-    assert.equal(channel.sent[0].content, 'notice https://example.com');
-    assert.equal(channel.sent[0].attachments.get(0), image);
-    assert.equal(channel.sent.length, 1);
-});
-
-test('new plain delivery removes authored marker even when send response omits content and embeds', async () => {
-    const pool = fakePool();
-    const channel = fakeChannel();
-    channel.state.omitResponseContent = true;
-    channel.state.responseEmbeds = () => [];
-    const args = options(pool, channel, 'supplement', {
-        buildPayload: marker => calendarPostPayload(marker, 'notice'),
-        onMessage: undefined, onPosted: undefined,
-    });
-    await deliverCalendarItem(args);
-    assert.deepEqual(channel.state.lastEdit, { embeds: [] });
-    assert.equal(channel.state.edits, 1);
-    assert.equal((await deliverCalendarItem(args)).skipped, true);
-    assert.equal(channel.state.edits, 1);
+    assert.deepEqual(calendarPostPayload('body', image), { content: 'body', files: [image] });
+    assert.deepEqual(calendarPostPayload(undefined, image), { files: [image] });
+    assert.equal(isCalendarDeliveryMarkerEmbed({ data: { type: 'rich', footer: { text: marker } } }), true);
+    assert.equal(isCalendarDeliveryMarkerEmbed({ data: { type: 'rich', description: 'giveaway', footer: { text: marker } } }), false);
 });
