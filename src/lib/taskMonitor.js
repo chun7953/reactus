@@ -196,11 +196,7 @@ async function checkCalendarEvents(client) {
                                         notificationKey,
                                         slot: 'supplement',
                                         startTime: event.start.dateTime || event.start.date,
-                                        buildPayload: marker => ({
-                                            ...(content ? { content } : {}),
-                                            ...(imageFile ? { files: [imageFile] } : {}),
-                                            embeds: [new EmbedBuilder().setFooter({ text: marker })],
-                                        }),
+                                        buildPayload: marker => calendarPostPayload(marker, content || undefined, imageFile),
                                     });
                                 }
                                 await recordNotification(pool, notificationKey);

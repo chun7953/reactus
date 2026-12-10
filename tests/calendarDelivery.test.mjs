@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { Embed } from 'discord.js';
 
 import {
     calendarDeliveryId,
@@ -80,13 +81,15 @@ function fakeChannel() {
                 id: newSnowflake(),
                 author: { id: 'bot-1' },
                 createdTimestamp: Date.now(),
-                embeds: payload.embeds,
-                content: payload.content,
+                embeds: state.responseEmbeds ? state.responseEmbeds(payload.embeds) : payload.embeds,
+                content: state.omitResponseContent ? undefined : payload.content,
+                attachments: new Map((payload.files ?? []).map((file, index) => [index, file])),
                 nonce: payload.nonce,
                 enforceNonce: payload.enforceNonce,
                 async edit(updated) {
                     if (state.failEdit) throw new Error('edit unavailable');
                     state.edits = (state.edits || 0) + 1;
+                    state.lastEdit = updated;
                     if (!state.ignoreEdit) message.embeds = updated.embeds;
                     return message;
                 },
@@ -413,4 +416,40 @@ test('a completed old post is never edited or replayed by subsequent delivery ch
     assert.equal(channel.sent[0].embeds.length, 1);
     assert.equal(channel.state.edits, 1);
     assert.equal(channel.sent.length, 1);
+});
+
+test('normal delivery does not infer cleanup eligibility from Discord embed metadata or previews', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    channel.state.responseEmbeds = embeds => [
+        new Embed({ type: 'rich', flags: 0, id: 'provider-metadata', ...embeds[0] }),
+        new Embed({ type: 'link', url: 'https://example.com' }),
+    ];
+    const image = { attachment: Buffer.from('image'), name: 'image.png' };
+    const args = options(pool, channel, 'post', {
+        buildPayload: marker => calendarPostPayload(marker, 'notice https://example.com', image),
+        onMessage: undefined, onPosted: undefined,
+    });
+    await deliverCalendarItem(args);
+    assert.deepEqual(channel.state.lastEdit, { embeds: [] });
+    assert.deepEqual(channel.sent[0].embeds, []);
+    assert.equal(channel.sent[0].content, 'notice https://example.com');
+    assert.equal(channel.sent[0].attachments.get(0), image);
+    assert.equal(channel.sent.length, 1);
+});
+
+test('new plain delivery removes authored marker even when send response omits content and embeds', async () => {
+    const pool = fakePool();
+    const channel = fakeChannel();
+    channel.state.omitResponseContent = true;
+    channel.state.responseEmbeds = () => [];
+    const args = options(pool, channel, 'supplement', {
+        buildPayload: marker => calendarPostPayload(marker, 'notice'),
+        onMessage: undefined, onPosted: undefined,
+    });
+    await deliverCalendarItem(args);
+    assert.deepEqual(channel.state.lastEdit, { embeds: [] });
+    assert.equal(channel.state.edits, 1);
+    assert.equal((await deliverCalendarItem(args)).skipped, true);
+    assert.equal(channel.state.edits, 1);
 });

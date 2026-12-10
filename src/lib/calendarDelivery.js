@@ -162,15 +162,14 @@ export async function deliverCalendarItem({
     // No historic-message scan, cleanup journal, or periodic retry.
     if (slot === 'post' || slot === 'supplement') {
         try {
-            const embeds = message.embeds ?? [];
-            if (embeds.length === 1 && isCalendarDeliveryMarkerEmbed(embeds[0])
-                && (embeds[0].data ?? embeds[0]).footer.text === marker
-                && (message.content || message.attachments?.size)) {
-                const edited = await message.edit({ embeds: [] });
-                if (!Array.isArray(edited?.embeds)
-                    || edited.embeds.some(embed => (embed.data ?? embed).footer?.text === marker)) {
-                    throw new Error('Discord did not confirm calendar marker removal');
-                }
+            // Both plain slots author exactly one embed: the recovery marker.
+            // Set the authored embed list to its intended final value rather
+            // than infer ownership from Discord's response metadata, cached
+            // content/attachments, or the number of generated link previews.
+            const edited = await message.edit({ embeds: [] });
+            if (!Array.isArray(edited?.embeds)
+                || edited.embeds.some(embed => (embed.data ?? embed).footer?.text === marker)) {
+                throw new Error('Discord did not confirm calendar marker removal');
             }
         } catch (error) {
             logger.warn(`[TaskMonitor] カレンダー投稿 ${message.id} の識別表示削除に失敗:`, error);
