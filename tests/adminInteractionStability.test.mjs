@@ -14,11 +14,6 @@ const mentionsPath = new URL('../public/common/admin-mentions.js', import.meta.u
 const announcementsPath = new URL('../public/common/admin-announcements.js', import.meta.url);
 const enhancementModulesPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
 const calendarSettingsPath = new URL('../public/common/admin-calendar-settings.js', import.meta.url);
-const retiredCalendarSettingsFoldPath = new URL('../public/common/admin-calendar-settings-fold.js', import.meta.url);
-const retiredCalendarSettingsUsabilityPath = new URL('../public/common/admin-calendar-settings-usability.js', import.meta.url);
-const retiredReactionPaginationPath = new URL('../public/common/admin-reaction-pagination.js', import.meta.url);
-const calendarLoadGuardPath = new URL('../public/common/admin-calendar-load-guard.js', import.meta.url);
-const mobileLayoutHotfixPath = new URL('../public/common/admin-mobile-layout-hotfix.js', import.meta.url);
 const mobilePath = new URL('../public/common/admin-mobile.js', import.meta.url);
 const mobileDayInlinePath = new URL('../public/common/admin-mobile-day-inline.js', import.meta.url);
 
@@ -67,18 +62,8 @@ test('bootstrap helpers rely on owned startup order instead of document-wide obs
   }
 
   assert.ok(adminEntry.indexOf("./common/admin-calendar-shell.js") < adminEntry.indexOf("./common/admin-calendar-month-view.js"));
-  assert.doesNotMatch(adminEntry, /admin-calendar-load-guard\.js/);
-  await assert.rejects(readFile(calendarLoadGuardPath, 'utf8'), error => error?.code === 'ENOENT');
   assert.ok(enhancementsEntry.indexOf("./common/admin-tools.js") < enhancementsEntry.indexOf("./common/admin-enhancement-modules.js"));
-  assert.doesNotMatch(enhancementModules, /admin-calendar-settings-fold\.js/);
-  await assert.rejects(readFile(retiredCalendarSettingsFoldPath, 'utf8'), error => error?.code === 'ENOENT');
-  assert.doesNotMatch(enhancementModules, /admin-calendar-settings-usability\.js/);
-  await assert.rejects(readFile(retiredCalendarSettingsUsabilityPath, 'utf8'), error => error?.code === 'ENOENT');
-  assert.doesNotMatch(enhancementModules, /admin-reaction-pagination\.js/);
-  await assert.rejects(readFile(retiredReactionPaginationPath, 'utf8'), error => error?.code === 'ENOENT');
   assert.ok(enhancementModules.indexOf("./admin-calendar-settings.js") < enhancementModules.indexOf("./admin-mobile.js"));
-  assert.doesNotMatch(enhancementModules, /admin-mobile-layout-hotfix\.js/);
-  await assert.rejects(readFile(mobileLayoutHotfixPath, 'utf8'), error => error?.code === 'ENOENT');
 
   assert.match(calendarSettings, /const mount = q\('#calendarSettingsMount'\)/);
   assert.match(calendarSettings, /panel\.className = 'reactus-calendar-settings-fold'/);

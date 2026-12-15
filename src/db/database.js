@@ -187,11 +187,12 @@ export function createDatabaseManager({
             throw new Error('DATABASE_URL environment variable not found. Bot cannot start.');
         }
 
-        const sourcePool = createPoolFn(connectionString, 2);
+        const isMigrating = Boolean(migrationTargetConnectionString && migrationTargetConnectionString !== connectionString);
+        const sourcePool = createPoolFn(connectionString, isMigrating ? 2 : 5);
         let targetPool;
 
         try {
-            if (migrationTargetConnectionString && migrationTargetConnectionString !== connectionString) {
+            if (isMigrating) {
                 targetPool = createPoolFn(migrationTargetConnectionString, 5);
                 await queryWithRetry(targetPool, 'SELECT NOW()');
                 await createTablesFn(targetPool);

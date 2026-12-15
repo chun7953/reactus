@@ -3,11 +3,13 @@
 import { SlashCommandBuilder, PermissionsBitField, MessageFlags } from 'discord.js';
 import { get } from '../../lib/settingsCache.js';
 import { resolveDiscordReactionValues } from '../../lib/discordEmoji.js';
+import { requireMemberManageChannel, resolveInteractionMember } from '../../lib/permissionUtils.js';
 
 export default {
     data: new SlashCommandBuilder()
         .setName('reacttomessage')
         .setDescription('指定したメッセージに、設定済みの自動リアクションを手動で適用します。')
+        .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageMessages)
         .addStringOption(option =>
             option.setName('message_id')
                 .setDescription('リアクションを追加したいメッセージのID')
@@ -24,8 +26,11 @@ export default {
         const guildId = interaction.guild.id;
 
         try {
+            const member = await resolveInteractionMember(interaction);
+            await requireMemberManageChannel({ guild: interaction.guild, member, channel: targetChannel, channelId: targetChannel?.id });
+
             const botMember = await interaction.guild.members.fetch(interaction.client.user.id);
-            if (!targetChannel.permissionsFor(botMember).has(PermissionsBitField.Flags.ViewChannel)) {
+            if (!targetChannel.permissionsFor(botMember)?.has(PermissionsBitField.Flags.ViewChannel)) {
                 return interaction.editReply('指定されたチャンネルを閲覧する権限がありません。');
             }
 
@@ -59,7 +64,11 @@ export default {
             await interaction.editReply(`✅ ${reactedCount}個のリアクションをメッセージに適用しました。`);
         } catch (error) {
             console.error('Error in reacttomessage command:', error);
-            await interaction.editReply('メッセージが見つからないか、リアクションの適用中にエラーが発生しました。');
+            await interaction.editReply(
+                error?.statusCode === 403
+                    ? error.message
+                    : 'メッセージが見つからないか、リアクションの適用中にエラーが発生しました。',
+            );
         }
     },
 };

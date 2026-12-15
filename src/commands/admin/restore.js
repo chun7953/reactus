@@ -18,6 +18,7 @@ import {
 import { initializeSheetsAPI } from '../../lib/sheetsAPI.js';
 import { restoreGuildSettings } from '../../lib/restoreSettings.js';
 import { getDBPool, invalidateGuildHotSettings } from '../../lib/settingsCache.js';
+import { invalidateWebScheduleCache } from '../../lib/webCalendarAdmin.js';
 
 const CONFIRMATION_TIMEOUT_MS = 60_000;
 
@@ -122,6 +123,7 @@ export default {
             const pool = await getDBPool();
             const counts = await restoreGuildSettings(pool, guildId, backup.data);
             invalidateGuildHotSettings(guildId);
+            invalidateWebScheduleCache(guildId);
 
             await interaction.editReply({
                 content: `✅ 復元完了！ データベースを更新しました。\n(リアクション: ${counts.reactions}件, アナウンス: ${counts.announces}件, カレンダー通知: ${counts.monitors}件, サーバー設定: ${counts.configs}件)`,

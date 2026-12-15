@@ -1,12 +1,9 @@
-import http from 'node:http';
-import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createWebServer } from '../../src/web/server.js';
 
 const HOST = '127.0.0.1';
 const PORT = Number(process.env.REACTUS_E2E_PORT || 4173);
-const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-const publicRoot = path.join(root, 'public');
 
 const bootstrap = {
   guild: { id: '947086484098412564', name: 'Reactus E2E' },
@@ -131,36 +128,13 @@ const announcements = [
   { channelId: '100000000000000103', message: '閲覧のみの案内です。' },
 ];
 
-const mimeTypes = new Map([
-  ['.css', 'text/css; charset=utf-8'],
-  ['.html', 'text/html; charset=utf-8'],
-  ['.js', 'text/javascript; charset=utf-8'],
-  ['.mjs', 'text/javascript; charset=utf-8'],
-  ['.json', 'application/json; charset=utf-8'],
-  ['.svg', 'image/svg+xml'],
-  ['.png', 'image/png'],
-  ['.webp', 'image/webp'],
-]);
-
-function send(res, status, body, contentType = 'text/plain; charset=utf-8') {
-  res.writeHead(status, {
-    'Content-Type': contentType,
-    'Cache-Control': 'no-store',
-    'Access-Control-Allow-Origin': '*',
-  });
-  res.end(body);
-}
-
 function json(res, value, status = 200) {
-  send(res, status, JSON.stringify(value), 'application/json; charset=utf-8');
-}
-
-async function adminFixtureHtml() {
-  const html = await readFile(path.join(publicRoot, 'admin.html'), 'utf8');
-  return html.replace(
-    '<script type="module" src="/admin-entry.js"></script>',
-    '<script>window.__reactusAdminEnhancementSrc="/__e2e/enhancements.js";</script>\n  <script type="module" src="/admin-entry.js"></script>',
-  );
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+  });
+  res.end(JSON.stringify(value));
+  return true;
 }
 
 function editDetailFor(url) {
@@ -188,7 +162,10 @@ function editDetailFor(url) {
   };
 }
 
-function apiResponse(req, res, url) {
+function handleFixtureAdmin(req, res, url) {
+  if (url.pathname === '/__e2e/health') return json(res, { ok: true });
+  if (!url.pathname.startsWith('/api/admin/')) return false;
+
   if (url.pathname === '/api/admin/bootstrap') return json(res, bootstrap);
   if (url.pathname === '/api/admin/events') return json(res, { events });
   if (url.pathname === '/api/admin/announcements' && req.method === 'GET') {
@@ -199,45 +176,28 @@ function apiResponse(req, res, url) {
   if (url.pathname === '/api/admin/event') return json(res, { event: editDetailFor(url) });
   if (url.pathname === '/api/admin/schedules') return json(res, { event: events[0] });
   if (url.pathname === '/api/admin/update') return json(res, { event: events[0] });
+  if (url.pathname === '/api/admin/delete') return json(res, { ok: true });
   if (url.pathname === '/api/admin/announcements') {
     return json(res, { announcement: announcements[0] });
   }
   return json(res, { ok: true, events, announcements });
 }
 
-async function serveStatic(res, pathname) {
-  const requested = pathname === '/' ? '/admin.html' : pathname;
-  const decoded = decodeURIComponent(requested);
-  const candidate = path.resolve(publicRoot, `.${decoded}`);
-  if (!candidate.startsWith(`${publicRoot}${path.sep}`) && candidate !== publicRoot) {
-    send(res, 403, 'Forbidden');
-    return;
-  }
-  try {
-    const body = await readFile(candidate);
-    send(res, 200, body, mimeTypes.get(path.extname(candidate).toLowerCase()) || 'application/octet-stream');
-  } catch {
-    send(res, 404, 'Not found');
-  }
+export function createAdminFixtureServer({ staticRoot } = {}) {
+  return createWebServer({
+    staticRoot,
+    adminHandler: handleFixtureAdmin,
+  });
 }
 
-const server = http.createServer(async (req, res) => {
-  const url = new URL(req.url || '/', `http://${HOST}:${PORT}`);
-  if (url.pathname === '/__e2e/health') return json(res, { ok: true });
-  if (url.pathname === '/__e2e/enhancements.js') {
-    return send(res, 200, "import('/admin-enhancements-entry.js');", 'text/javascript; charset=utf-8');
-  }
-  if (url.pathname === '/admin' || url.pathname === '/admin.html') {
-    return send(res, 200, await adminFixtureHtml(), 'text/html; charset=utf-8');
-  }
-  if (url.pathname.startsWith('/api/admin/')) return apiResponse(req, res, url);
-  return serveStatic(res, url.pathname);
-});
+const isMainModule = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMainModule) {
+  const server = createAdminFixtureServer();
+  server.listen(PORT, HOST, () => {
+    console.log(`[reactus-e2e] admin fixture listening on http://${HOST}:${PORT}`);
+  });
 
-server.listen(PORT, HOST, () => {
-  console.log(`[reactus-e2e] admin fixture listening on http://${HOST}:${PORT}`);
-});
-
-for (const signal of ['SIGINT', 'SIGTERM']) {
-  process.on(signal, () => server.close(() => process.exit(0)));
+  for (const signal of ['SIGINT', 'SIGTERM']) {
+    process.on(signal, () => server.close(() => process.exit(0)));
+  }
 }

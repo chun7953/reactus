@@ -3,6 +3,7 @@
 import { SlashCommandBuilder, PermissionsBitField, MessageFlags } from 'discord.js';
 import { triggerAutoBackup } from '../../lib/autoBackup.js';
 import { deleteWebAnnouncement } from '../../lib/webAnnouncementService.js';
+import { requireMemberManageChannel, resolveInteractionMember } from '../../lib/permissionUtils.js';
 
 export default {
     data: new SlashCommandBuilder()
@@ -14,6 +15,9 @@ export default {
         const { guildId, guild, channelId } = interaction;
 
         try {
+            const member = await resolveInteractionMember(interaction);
+            await requireMemberManageChannel({ guild, member, channel: interaction.channel, channelId });
+
             const result = await deleteWebAnnouncement(guildId, { channelId }, guild);
             if (!result.deleted) {
                 await interaction.editReply('このチャンネルには下部固定アナウンスが設定されていません。');

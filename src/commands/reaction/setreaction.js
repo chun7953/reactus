@@ -1,14 +1,16 @@
 // src/commands/reaction/setreaction.js
 
-import { SlashCommandBuilder, MessageFlags } from 'discord.js';
+import { SlashCommandBuilder, MessageFlags, PermissionsBitField } from 'discord.js';
 import { triggerAutoBackup } from '../../lib/autoBackup.js';
 import { get, getDBPool, invalidateReactionSettings } from '../../lib/settingsCache.js';
 import { descriptorsToReactionCsv, normalizeDiscordEmojiList } from '../../lib/discordEmoji.js';
+import { requireMemberManageChannel, resolveInteractionMember } from '../../lib/permissionUtils.js';
 
 export default {
     data: new SlashCommandBuilder()
         .setName('setreaction')
         .setDescription('自動リアクションを設定します。')
+        .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageMessages)
         .addChannelOption(option =>
             option.setName('channel')
                 .setDescription('リアクションを設定するチャンネル')
@@ -27,9 +29,15 @@ export default {
         const { guildId, options, guild } = interaction;
         const channel = options.getChannel('channel');
         const rawEmojis = options.getString('emojis');
-        const trigger = options.getString('trigger');
+        const trigger = options.getString('trigger').trim();
 
         try {
+            const member = await resolveInteractionMember(interaction);
+            await requireMemberManageChannel({ guild, member, channel, channelId: channel?.id });
+            if (!trigger || trigger.length > 200) {
+                return interaction.editReply('トリガーワードは1〜200文字で指定してください。');
+            }
+
             await guild.emojis.fetch().catch(() => null);
             const emojiById = new Map([...guild.emojis.cache.values()].map(emoji => [emoji.id, emoji]));
             const emojiIds = new Set(emojiById.keys());

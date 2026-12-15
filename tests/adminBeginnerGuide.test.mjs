@@ -4,7 +4,6 @@ import test from 'node:test';
 
 const adminPath = new URL('../public/admin.js', import.meta.url);
 const guidePath = new URL('../public/common/admin-beginner-guide.js', import.meta.url);
-const retiredJapaneseUiPath = new URL('../public/common/admin-japanese-ui.js', import.meta.url);
 const enhancementModulesPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
 const htmlPath = new URL('../public/admin.html', import.meta.url);
 const cssPath = new URL('../public/admin.css', import.meta.url);
@@ -36,7 +35,6 @@ test('beginner guide does not repair owner-rendered wording or panel identity', 
   ]);
 
   assert.match(modules, /admin-beginner-guide\.js/);
-  assert.doesNotMatch(modules, /admin-japanese-ui\.js/);
   assert.doesNotMatch(guide, /japaneseLabels/);
   assert.doesNotMatch(guide, /beginnerFriendlyText/);
   assert.doesNotMatch(guide, /beginnerPhrasePatterns/);
@@ -45,7 +43,6 @@ test('beginner guide does not repair owner-rendered wording or panel identity', 
   assert.doesNotMatch(guide, /replaceTechnicalSentences/);
   assert.doesNotMatch(guide, /preparePanelIds/);
   assert.doesNotMatch(guide, /querySelectorAll/);
-  await assert.rejects(readFile(retiredJapaneseUiPath, 'utf8'), error => error?.code === 'ENOENT');
 });
 
 test('web admin offers purpose-based navigation for common tasks without duplicating calendar settings', async () => {

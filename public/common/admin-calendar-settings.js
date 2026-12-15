@@ -129,8 +129,7 @@ function monitorCard(monitor) {
         method: 'POST',
         body: JSON.stringify({ id: monitor.id }),
       });
-      sessionStorage.setItem('reactusSettingsFlash', 'カレンダー監視設定を削除しました。');
-      location.reload();
+      await refreshCalendarSettings('カレンダー監視設定を削除しました。');
     } catch (error) {
       remove.disabled = false;
       flash(error.message, true);
@@ -323,18 +322,36 @@ function installPanel() {
   return true;
 }
 
-function wirePanel() {
+function syncPanelFromBootstrap() {
   const bootstrap = calendarSettingsState.bootstrap;
+  if (!bootstrap) return;
   buildSelectOptions();
   ensureCalendarSettingsControls();
   q('#mainCalendarIdInput').value = bootstrap.mainCalendarId || '';
-  q('#calendarSettingCalendarId').value = bootstrap.mainCalendarId || '';
+  if (!calendarSettingsState.editingId) {
+    q('#calendarSettingCalendarId').value = bootstrap.mainCalendarId || '';
+  }
 
   const canMain = Boolean(bootstrap.permissions?.manageMainCalendar);
   q('#mainCalendarIdInput').disabled = !canMain;
   q('#saveMainCalendar').disabled = !canMain;
   q('#clearMainCalendar').disabled = !canMain || !bootstrap.mainCalendarId;
   q('#mainCalendarPermissionHint').classList.toggle('hidden', canMain);
+  renderMonitors();
+}
+
+async function refreshCalendarSettings(message) {
+  calendarSettingsState.bootstrap = await loadEnhancementBootstrap({ force: true });
+  resetMonitorForm();
+  syncPanelFromBootstrap();
+  document.dispatchEvent(new CustomEvent('reactus:schedules-mutated', {
+    detail: { action: 'settings', source: 'calendar-settings' },
+  }));
+  if (message) flash(message);
+}
+
+function wirePanel() {
+  syncPanelFromBootstrap();
 
   q('#saveMainCalendar').addEventListener('click', async () => {
     const button = q('#saveMainCalendar');
@@ -344,11 +361,11 @@ function wirePanel() {
         method: 'POST',
         body: JSON.stringify({ calendarId: q('#mainCalendarIdInput').value }),
       });
-      sessionStorage.setItem('reactusSettingsFlash', 'メインカレンダーを更新しました。');
-      location.reload();
+      await refreshCalendarSettings('メインカレンダーを更新しました。');
     } catch (error) {
-      button.disabled = false;
       flash(error.message, true);
+    } finally {
+      syncPanelFromBootstrap();
     }
   });
 
@@ -361,11 +378,11 @@ function wirePanel() {
         method: 'POST',
         body: JSON.stringify({ clear: true }),
       });
-      sessionStorage.setItem('reactusSettingsFlash', 'メインカレンダーの既定設定を解除しました。');
-      location.reload();
+      await refreshCalendarSettings('メインカレンダーの既定設定を解除しました。');
     } catch (error) {
-      button.disabled = false;
       flash(error.message, true);
+    } finally {
+      syncPanelFromBootstrap();
     }
   });
 
@@ -387,15 +404,13 @@ function wirePanel() {
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      sessionStorage.setItem('reactusSettingsFlash', editing ? 'カレンダー監視設定を更新しました。' : 'カレンダー監視設定を追加しました。');
-      location.reload();
+      await refreshCalendarSettings(editing ? 'カレンダー監視設定を更新しました。' : 'カレンダー監視設定を追加しました。');
     } catch (error) {
-      save.disabled = false;
       flash(error.message, true);
+    } finally {
+      save.disabled = false;
     }
   });
-
-  renderMonitors();
 }
 
 async function initializeCalendarSettings() {

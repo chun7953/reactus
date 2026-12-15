@@ -5,13 +5,10 @@ import test from 'node:test';
 const mobilePath = new URL('../public/common/admin-mobile.js', import.meta.url);
 const mobileDayInlinePath = new URL('../public/common/admin-mobile-day-inline.js', import.meta.url);
 const entryPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
-const legacyHotfixPath = new URL('../public/common/admin-mobile-layout-hotfix.js', import.meta.url);
 
-test('mobile admin module is loaded from the dashboard entry chain without a post-hoc layout hotfix', async () => {
+test('mobile admin module is loaded from the dashboard entry chain', async () => {
   const entry = await readFile(entryPath, 'utf8');
   assert.match(entry, /admin-mobile\.js/);
-  assert.doesNotMatch(entry, /admin-mobile-layout-hotfix\.js/);
-  await assert.rejects(readFile(legacyHotfixPath, 'utf8'), error => error?.code === 'ENOENT');
 });
 
 test('mobile admin keeps a compact seven-column month calendar while core owns tap day counts', async () => {

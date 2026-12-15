@@ -1,4 +1,5 @@
 import { formatJstDateTime } from './calendarScheduling.js';
+import { sanitizePrivatePropertiesForInsert } from './calendarEditHelpers.js';
 
 export function mergeDuplicatePrivateProperties(masterPrivate = {}, instancePrivate = {}) {
     const merged = {
@@ -21,7 +22,7 @@ export function buildDuplicatedEventBody(source, newStart, { assetId = null, fal
     if (Number.isNaN(start.getTime())) throw new Error('複製先の開始日時を読み取れません。');
 
     const end = new Date(start.getTime() + (oldEnd.getTime() - oldStart.getTime()));
-    const privateProperties = { ...(source?.extendedProperties?.private || {}) };
+    const privateProperties = sanitizePrivatePropertiesForInsert(source?.extendedProperties?.private || {});
     if (assetId) privateProperties.reactusAssetId = String(assetId);
     else delete privateProperties.reactusAssetId;
 

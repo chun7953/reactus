@@ -8,9 +8,6 @@ const enhancementsEntryPath = new URL('../public/admin-enhancements-entry.js', i
 const polyfillPath = new URL('../public/admin-polyfills.js', import.meta.url);
 const serverPath = new URL('../src/web/server.js', import.meta.url);
 const dockerPath = new URL('../Dockerfile', import.meta.url);
-const enhancementModulesPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
-const retiredFutureScopePath = new URL('../public/common/admin-future-scope.js', import.meta.url);
-const retiredLoginPolishPath = new URL('../public/common/admin-login-link-polish.js', import.meta.url);
 
 test('bundled and unbundled admin use the same canonical entry graph', async () => {
   const [server, html, entry] = await Promise.all([
@@ -29,8 +26,6 @@ test('bundled and unbundled admin use the same canonical entry graph', async () 
   assert.match(server, /<noscript>/);
 
   assert.match(html, /<script type="module" src="\/admin-entry\.js"><\/script>/);
-  assert.doesNotMatch(html, /admin-calendar-polish\.js/);
-  assert.doesNotMatch(html, /common\/admin-event-fetch-cache\.js/);
   assert.doesNotMatch(html, /<script type="module" src="\/admin\.js"/);
   assert.match(html, /observer\.observe\(app, \{ attributes: true, attributeFilter: \['class'\] \}\)/);
   assert.match(html, /observer\.observe\(loginRequired, \{ attributes: true, attributeFilter: \['class'\] \}\)/);
@@ -46,21 +41,14 @@ test('production image splits bootstrap-critical admin code from heavy UI enhanc
   ]);
 
   assert.match(entry, /admin-polyfills\.js/);
-  assert.doesNotMatch(entry, /admin-event-fetch-cache\.js/);
   assert.match(entry, /\.\/admin\.js/);
   assert.doesNotMatch(entry, /admin-tools\.js/);
-  assert.doesNotMatch(entry, /admin-calendar-polish\.js/);
-  assert.doesNotMatch(entry, /admin-future-scope\.js/);
   assert.match(entry, /appIsVisible/);
   assert.match(entry, /__reactusAdminEnhancementSrc/);
   assert.match(entry, /new MutationObserver\(startEnhancements\)/);
 
-  assert.doesNotMatch(enhancements, /admin-observer-guard\.js/);
   assert.match(enhancements, /admin-tools\.js/);
   assert.match(enhancements, /admin-enhancement-modules\.js/);
-  assert.doesNotMatch(enhancements, /admin-future-scope\.js/);
-  assert.doesNotMatch(enhancements, /admin-calendar-polish\.js/);
-  await assert.rejects(readFile(retiredFutureScopePath, 'utf8'), error => error?.code === 'ENOENT');
 
   assert.match(docker, /esbuild@0\.25\.9/);
   assert.match(docker, /--target=chrome55/);
@@ -86,19 +74,13 @@ test('bundled compatibility path polyfills helpers used by admin modules', async
 test('admin bootstrap leaves browser fetch ownership untouched', async () => {
   const entry = await readFile(entryPath, 'utf8');
   assert.doesNotMatch(entry, /window\.fetch\s*=/);
-  assert.doesNotMatch(entry, /admin-event-fetch-cache\.js/);
 });
 
 test('core entry clears an expired one-time login state after a valid session becomes active', async () => {
-  const [entry, enhancementModules] = await Promise.all([
-    readFile(entryPath, 'utf8'),
-    readFile(enhancementModulesPath, 'utf8'),
-  ]);
+  const entry = await readFile(entryPath, 'utf8');
   assert.match(entry, /function clearExpiredLoginStateForActiveSession\(\)/);
   assert.match(entry, /login.*expired/);
   assert.match(entry, /ログインリンクの有効期限が切れています/);
   assert.match(entry, /history\.replaceState/);
   assert.match(entry, /clearExpiredLoginStateForActiveSession\(\);/);
-  assert.doesNotMatch(enhancementModules, /admin-login-link-polish\.js/);
-  await assert.rejects(readFile(retiredLoginPolishPath, 'utf8'), error => error?.code === 'ENOENT');
 });

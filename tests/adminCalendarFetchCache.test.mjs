@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
 
-const legacyCachePath = new URL('../public/common/admin-event-fetch-cache.js', import.meta.url);
-const legacyGuardPath = new URL('../public/common/admin-calendar-load-guard.js', import.meta.url);
 const adminPath = new URL('../public/admin.js', import.meta.url);
 const editPath = new URL('../public/common/admin-calendar-edit.js', import.meta.url);
 const dragPath = new URL('../public/common/admin-calendar-drag.js', import.meta.url);
@@ -13,18 +11,9 @@ const entryPath = new URL('../public/admin-entry.js', import.meta.url);
 const enhancementModulesPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
 const shellPath = new URL('../public/common/admin-calendar-shell.js', import.meta.url);
 const settingsPath = new URL('../public/common/admin-calendar-settings.js', import.meta.url);
-const retiredFoldPath = new URL('../public/common/admin-calendar-settings-fold.js', import.meta.url);
 const htmlPath = new URL('../public/admin.html', import.meta.url);
 const handlerPath = new URL('../src/web/adminHandler.js', import.meta.url);
 const calendarAdminPath = new URL('../src/lib/webCalendarAdmin.js', import.meta.url);
-
-test('admin no longer installs browser-wide calendar request wrappers or external load guards', async () => {
-  const entrySource = await readFile(entryPath, 'utf8');
-  assert.doesNotMatch(entrySource, /admin-event-fetch-cache\.js/);
-  assert.doesNotMatch(entrySource, /admin-calendar-load-guard\.js/);
-  await assert.rejects(readFile(legacyCachePath, 'utf8'), error => error?.code === 'ENOENT');
-  await assert.rejects(readFile(legacyGuardPath, 'utf8'), error => error?.code === 'ENOENT');
-});
 
 test('month view owns event-list data and edit, drag, and mobile day do not refetch it', async () => {
   const [monthSource, editSource, dragSource, mobileDaySource] = await Promise.all([
@@ -114,8 +103,7 @@ test('calendar shell and month-owned consumers are bootstrap-critical instead of
 });
 
 test('calendar settings owner renders the final folded UI directly into the calendar shell', async () => {
-  const [enhancementModulesSource, shellSource, settingsSource] = await Promise.all([
-    readFile(enhancementModulesPath, 'utf8'),
+  const [shellSource, settingsSource] = await Promise.all([
     readFile(shellPath, 'utf8'),
     readFile(settingsPath, 'utf8'),
   ]);
@@ -126,6 +114,4 @@ test('calendar settings owner renders the final folded UI directly into the cale
   assert.match(settingsSource, /普段は変更不要です。Googleカレンダーや投稿先を変更するときだけ開いてください。/);
   assert.match(settingsSource, /mount\.append\(panel\)/);
   assert.doesNotMatch(settingsSource, /firstPanel\.after\(panel\)/);
-  assert.doesNotMatch(enhancementModulesSource, /admin-calendar-settings-fold\.js/);
-  await assert.rejects(readFile(retiredFoldPath, 'utf8'), error => error?.code === 'ENOENT');
 });

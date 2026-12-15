@@ -93,11 +93,36 @@ export function mentionPrivateProperties(input = {}) {
     };
 }
 
-export function applyMentionPrivateProperties(existing = {}, input = {}) {
+export function applyMentionPrivateProperties(existing = {}, input = {}, {
+    forInsert = false,
+    masterProperties = null,
+} = {}) {
     const next = { ...existing };
-    delete next.reactusMentionRoleId;
-    delete next.reactusMentionTargets;
-    Object.assign(next, mentionPrivateProperties(input));
+    const patch = mentionPrivateProperties(input);
+    next.reactusMentionMode = patch.reactusMentionMode;
+
+    if (forInsert) {
+        delete next.reactusMentionRoleId;
+        delete next.reactusMentionTargets;
+        if (patch.reactusMentionTargets) {
+            next.reactusMentionTargets = patch.reactusMentionTargets;
+        }
+        return next;
+    }
+
+    // Google Calendar events.patch requires explicit null values to delete keys
+    // from extendedProperties.private; omitting a key leaves the old value intact.
+    next.reactusMentionRoleId = null;
+    if (patch.reactusMentionTargets) {
+        next.reactusMentionTargets = patch.reactusMentionTargets;
+    } else if (decodeMentionTargets(masterProperties?.reactusMentionTargets).length > 0) {
+        // When overriding a recurring master's custom targets on a single instance,
+        // deleting the key on the instance would allow the master value to bleed back
+        // during { ...master, ...instance } resolution; store empty string to shadow it.
+        next.reactusMentionTargets = '';
+    } else {
+        next.reactusMentionTargets = null;
+    }
     return next;
 }
 
@@ -141,12 +166,74 @@ function normalizeMentionToken(token) {
     return token;
 }
 
+function targetFromToken(token) {
+    const normalized = normalizeMentionToken(token);
+    const role = normalized.match(/^<@&(\d+)>$/);
+    if (role) return { type: 'role', id: role[1] };
+    const user = normalized.match(/^<@(\d+)>$/);
+    if (user) return { type: 'user', id: user[1] };
+    if (normalized === '@everyone') return { type: 'everyone' };
+    if (normalized === '@here') return { type: 'here' };
+    return null;
+}
+
+function uniqueTargets(targets = []) {
+    const seen = new Set();
+    const result = [];
+    for (const target of targets) {
+        if (!target) continue;
+        const key = targetKey(target);
+        if (!key || seen.has(key)) continue;
+        seen.add(key);
+        result.push(target);
+    }
+    return result;
+}
+
 export function extractDiscordMentions(text = '') {
     const raw = String(text || '');
     const matches = raw.match(MENTION_PATTERN) || [];
     const mentions = [...new Set(matches.map(normalizeMentionToken))];
     const cleaned = raw.replace(MENTION_PATTERN, '').replace(/[ \t]+\n/g, '\n').trim();
     return { cleaned, mentions };
+}
+
+export function extractMentionTargets(text = '') {
+    const raw = String(text || '');
+    const matches = raw.match(MENTION_PATTERN) || [];
+    const targets = uniqueTargets(matches.map(targetFromToken));
+    const cleaned = raw.replace(MENTION_PATTERN, '').replace(/[ \t]+\n/g, '\n').trim();
+    return { cleaned, targets };
+}
+
+export function mergeDetailMentions(detail, monitor = null) {
+    const field = detail.type === 'giveaway' ? 'message' : 'body';
+    const extracted = extractMentionTargets(detail[field] || '');
+    detail[field] = extracted.cleaned;
+
+    // Structured metadata is authoritative, while explicit tokens in legacy or
+    // manually edited descriptions are also preserved. Merge both and dedupe.
+    let targets = [
+        ...(detail.mention?.mode === 'custom' ? (detail.mention.targets || []) : []),
+        ...extracted.targets,
+    ];
+
+    if (detail.mention?.mode === 'role' && detail.mention.roleId) {
+        targets.push({ type: 'role', id: String(detail.mention.roleId) });
+    }
+
+    // A legacy/default event can combine the monitor default role with explicit
+    // mentions in its description. Preserve the exact delivery result when it
+    // is first opened in the structured editor.
+    if (targets.length && detail.mention?.mode === 'default' && monitor?.mention_role) {
+        targets.unshift({ type: 'role', id: String(monitor.mention_role) });
+    }
+
+    targets = uniqueTargets(targets);
+    if (targets.length) {
+        detail.mention = { mode: 'custom', targets };
+    }
+    return detail;
 }
 
 export { MAX_MENTION_TARGETS };

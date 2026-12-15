@@ -16,12 +16,38 @@ const CALENDAR_LIST_CACHE_TTL_MS = 60_000;
 const CALENDAR_LOAD_TIMEOUT_MS = 28_000;
 const SHARED_FORWARD_DAYS = 90;
 const SHARED_PAST_DAYS = 45;
+const MAX_CALENDAR_CACHE_ENTRIES = 100;
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 const calendarListCache = new Map();
 const calendarListInflight = new Map();
 const calendarListGeneration = new Map();
 const calendarPersistBypassGuilds = new Set();
+const snapshotPersistChains = new Map();
+let globalGeneration = 0;
+
+function setBoundedCacheEntry(key, value) {
+    if (calendarListCache.has(key)) calendarListCache.delete(key);
+    calendarListCache.set(key, value);
+    while (calendarListCache.size > MAX_CALENDAR_CACHE_ENTRIES) {
+        const oldestKey = calendarListCache.keys().next().value;
+        if (oldestKey === undefined) break;
+        calendarListCache.delete(oldestKey);
+    }
+}
+
+function enqueueSnapshotPersist(guildId, task) {
+    const id = String(guildId);
+    const previous = snapshotPersistChains.get(id) || Promise.resolve();
+    const run = previous.catch(() => {}).then(task);
+    const tail = run.catch(() => {});
+    snapshotPersistChains.set(id, tail);
+    return run.finally(() => {
+        if (snapshotPersistChains.get(id) === tail) {
+            snapshotPersistChains.delete(id);
+        }
+    });
+}
 
 function safeDays(value, fallback, min = 0) {
     const number = Number(value);
@@ -94,15 +120,18 @@ async function refreshSnapshot(guildId, window) {
     const key = cacheKey(guildId, window);
     if (calendarListInflight.has(key)) return calendarListInflight.get(key);
 
+    const observedGlobalGeneration = globalGeneration;
     const generation = generationFor(guildId);
     const startedAt = Date.now();
     const loading = withCalendarTimeout(listWebSchedulesCore(guildId, window.days, window.pastDays))
         .then(events => {
-            if (generationFor(guildId) === generation) {
-                calendarListCache.set(key, { loadedAt: Date.now(), events });
+            if (observedGlobalGeneration === globalGeneration && generationFor(guildId) === generation) {
+                setBoundedCacheEntry(key, { loadedAt: Date.now(), events });
                 calendarPersistBypassGuilds.delete(String(guildId));
-                void writeCalendarAdminSnapshot(guildId, window.days, window.pastDays, events)
-                    .catch(error => console.warn('[WebAdminCalendar] persisted snapshot write failed:', error?.message || error));
+                void enqueueSnapshotPersist(guildId, async () => {
+                    if (observedGlobalGeneration !== globalGeneration || generationFor(guildId) !== generation) return;
+                    await writeCalendarAdminSnapshot(guildId, window.days, window.pastDays, events);
+                }).catch(error => console.warn('[WebAdminCalendar] persisted snapshot write failed:', error?.message || error));
             }
             console.log(
                 `[WebAdminCalendar] loaded guild=${guildId} days=${window.days} pastDays=${window.pastDays} events=${events.length} ms=${Date.now() - startedAt}`,
@@ -120,7 +149,7 @@ async function refreshSnapshot(guildId, window) {
             }
             const persisted = await readPersistedSnapshot(guildId, window);
             if (persisted?.events) {
-                calendarListCache.set(key, persisted);
+                setBoundedCacheEntry(key, persisted);
                 console.warn(
                     `[WebAdminCalendar] refresh failed; using persisted cache guild=${guildId} ms=${Date.now() - startedAt}:`,
                     error?.message || error,
@@ -156,7 +185,7 @@ async function loadSnapshot(guildId, window, forceRefresh = false) {
 
     const persisted = await readPersistedSnapshot(guildId, window);
     if (persisted) {
-        calendarListCache.set(key, persisted);
+        setBoundedCacheEntry(key, persisted);
         if (Date.now() - persisted.loadedAt >= CALENDAR_LIST_CACHE_TTL_MS) {
             void refreshSnapshot(guildId, window).catch(() => {});
         }
@@ -168,6 +197,7 @@ async function loadSnapshot(guildId, window, forceRefresh = false) {
 
 export function invalidateWebScheduleCache(guildId = null) {
     if (!guildId) {
+        globalGeneration += 1;
         calendarListCache.clear();
         calendarListInflight.clear();
         calendarListGeneration.clear();
@@ -184,7 +214,7 @@ export function invalidateWebScheduleCache(guildId = null) {
     for (const key of calendarListInflight.keys()) {
         if (key.startsWith(prefix)) calendarListInflight.delete(key);
     }
-    void deleteCalendarAdminSnapshots(id)
+    void enqueueSnapshotPersist(id, () => deleteCalendarAdminSnapshots(id))
         .catch(error => console.warn('[WebAdminCalendar] persisted snapshot invalidation failed:', error?.message || error));
 }
 
@@ -206,8 +236,8 @@ export async function warmAllWebScheduleCaches() {
     )));
 }
 
-export async function createWebSchedule(guildId, payload) {
-    const event = await createWebScheduleCore(guildId, payload);
+export async function createWebSchedule(guildId, payload, deps) {
+    const event = await createWebScheduleCore(guildId, payload, deps);
     invalidateWebScheduleCache(guildId);
     return event;
 }

@@ -144,18 +144,29 @@ export async function ensureCalendarClaim(guildId, rawCalendarId, {
 
     const token = tokenFactory();
     const expiresAt = new Date(currentMs + CHALLENGE_TTL_MS);
-    await db.query(
+    const upsertResult = await db.query(
         `INSERT INTO calendar_claims
             (guild_id, calendar_id, verified_at, verification_method, challenge_token, challenge_expires_at)
          VALUES ($1, $2, NULL, NULL, $3, $4)
          ON CONFLICT (guild_id, calendar_id)
          DO UPDATE SET
-            verified_at = NULL,
-            verification_method = NULL,
             challenge_token = EXCLUDED.challenge_token,
-            challenge_expires_at = EXCLUDED.challenge_expires_at`,
+            challenge_expires_at = EXCLUDED.challenge_expires_at
+         WHERE calendar_claims.verified_at IS NULL
+         RETURNING verified_at, challenge_token`,
         [guildId, calendarId, token, expiresAt],
     );
+    if (upsertResult.rowCount === 0) {
+        const latest = (await db.query(
+            `SELECT verified_at, verification_method, challenge_token
+             FROM calendar_claims
+             WHERE guild_id = $1 AND calendar_id = $2`,
+            [guildId, calendarId],
+        )).rows?.[0] || null;
+        if (latest?.verified_at) {
+            return { calendarId, verified: true, newlyVerified: false, method: latest.verification_method || null };
+        }
+    }
     throw new CalendarClaimChallengeError(calendarId, token);
 }
 

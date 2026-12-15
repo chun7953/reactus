@@ -430,8 +430,8 @@ function installOwnedMonth() {
   replaceNavButton('#monthNext', 1);
 
   document.querySelector('#refreshEvents')?.addEventListener('click', () => void loadOwnedMonth({ forceRefresh: true }));
-  document.querySelector('#scheduleForm')?.addEventListener('submit', () => {
-    window.setTimeout(() => void loadOwnedMonth({ quiet: true }), 900);
+  document.addEventListener('reactus:schedules-mutated', () => {
+    void loadOwnedMonth({ quiet: true });
   });
   window.addEventListener('resize', hideMonthTooltip);
   window.addEventListener('scroll', hideMonthTooltip, true);

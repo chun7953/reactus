@@ -1,3 +1,15 @@
+import { randomInt } from 'node:crypto';
+
+export function pickRandomWinners(participants, winnerCount, { randomIntFn = randomInt } = {}) {
+    const pool = Array.isArray(participants) ? [...participants] : [];
+    const count = Math.max(0, Math.min(pool.length, Math.trunc(Number(winnerCount) || 0)));
+    for (let i = 0; i < count; i += 1) {
+        const j = randomIntFn(i, pool.length);
+        [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    return pool.slice(0, count);
+}
+
 export async function claimFinishedGiveaway(pool, messageId) {
     const result = await pool.query(
         `UPDATE giveaways

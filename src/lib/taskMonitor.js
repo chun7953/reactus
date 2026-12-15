@@ -12,6 +12,7 @@ import {
     claimFinishedGiveaway,
     completeClaimedGiveaway,
     failClaimedGiveaway,
+    pickRandomWinners,
     recoverStaleGiveawayClaims,
 } from './giveawayLifecycle.js';
 import { buildCalendarNotificationKey } from './calendarNotificationKey.js';
@@ -97,12 +98,6 @@ async function checkCalendarEvents(client) {
                 for (const event of events.data.items) {
                     const notificationKey = buildCalendarNotificationKey(monitor, event.id);
                     if (recorded.has(event.id) || recorded.has(notificationKey)) continue;
-                    // Read the legacy raw event ID during the transition to avoid one-time duplicate posts.
-                    const notifiedCheck = await pool.query(
-                        'SELECT 1 FROM notified_events WHERE event_id = ANY($1::TEXT[]) LIMIT 1',
-                        [[event.id, notificationKey]],
-                    );
-                    if (notifiedCheck.rows.length > 0) continue;
 
                     const eventEndTime = new Date(event.end.dateTime || event.end.date);
                     if (eventEndTime < now) {
@@ -261,11 +256,7 @@ async function checkFinishedGiveaways(client, activeGiveaways, now = new Date())
                 continue;
             }
             const participants = giveaway.participants || [];
-            let winners = [];
-            if (participants.length > 0) {
-                const shuffled = [...participants].sort(() => 0.5 - Math.random());
-                winners = shuffled.slice(0, giveaway.winner_count);
-            }
+            const winners = pickRandomWinners(participants, giveaway.winner_count);
             const winnerMentions = winners.map(id => `<@${id}>`).join(' ');
             const resultEmbed = new EmbedBuilder().setTitle(`🎉 抽選終了: ${giveaway.prize}`).setColor(0x2ECC71).setTimestamp(new Date(giveaway.end_time));
             if (winners.length > 0) {
@@ -274,7 +265,12 @@ async function checkFinishedGiveaways(client, activeGiveaways, now = new Date())
                 resultEmbed.setDescription('参加者がいなかったため、当選者はいません。');
             }
             await channel.send({ content: winnerMentions, embeds: [resultEmbed] });
-            const endedEmbed = EmbedBuilder.from(message.embeds[0]).setDescription(`**終了しました**\n参加者: ${participants.length}名\n当選者: ${winnerMentions || 'なし'}`).setColor(0x95A5A6);
+            const baseEmbed = message.embeds?.[0]
+                ? EmbedBuilder.from(message.embeds[0])
+                : new EmbedBuilder().setTitle(`🎉 景品: ${giveaway.prize}`);
+            const endedEmbed = baseEmbed
+                .setDescription(`**終了しました**\n参加者: ${participants.length}名\n当選者: ${winnerMentions || 'なし'}`)
+                .setColor(0x95A5A6);
             await message.edit({ embeds: [endedEmbed], components: [] });
             await completeClaimedGiveaway(pool, giveaway.message_id, winners);
             console.log(`抽選「${giveaway.prize}」が終了しました。当選者が発表されました。`);
@@ -433,9 +429,29 @@ async function runLowFrequencyTasks(client) {
     } catch (error) { console.error('[TaskMonitor] 低頻度タスクループ中にエラー:', error); }
 }
 
+async function cleanupExpiredJournals() {
+    const pool = await getDBPool();
+    try {
+        const [deliveryResult, tokenResult, sessionResult] = await Promise.all([
+            pool.query("DELETE FROM calendar_giveaway_posts WHERE claimed_at < NOW() - INTERVAL '30 days'"),
+            pool.query('DELETE FROM web_admin_login_tokens WHERE expires_at < NOW()'),
+            pool.query('DELETE FROM web_admin_sessions WHERE expires_at < NOW()'),
+        ]);
+        const pruned = (deliveryResult.rowCount || 0) + (tokenResult.rowCount || 0) + (sessionResult.rowCount || 0);
+        if (pruned > 0) {
+            console.log(
+                `[TaskMonitor] 期限切れレコードを整理しました (delivery=${deliveryResult.rowCount || 0}, loginTokens=${tokenResult.rowCount || 0}, sessions=${sessionResult.rowCount || 0})。`,
+            );
+        }
+    } catch (error) {
+        console.error('[TaskMonitor] 期限切れジャーナルのクリーンアップ中にエラー:', error);
+    }
+}
+
 async function runDailyTasks(client) {
     try {
         await cleanupOldGiveaways();
+        await cleanupExpiredJournals();
         const stats = await reconcileCalendarPostAssets(client);
         if (stats.candidates > 0) {
             console.log(

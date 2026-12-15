@@ -271,3 +271,39 @@ test('core editor owns recurring future scope and immediate loading feedback', a
   await assertEventLoopResponsive(page);
   expect(failures).toEqual([]);
 });
+
+test('recurring event deletion uses an explicit scope dialog where cancel never deletes', async ({ page }) => {
+  const failures = await openAdmin(page);
+  const deletePayloads = [];
+  page.on('request', request => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/admin/delete') {
+      deletePayloads.push(request.postDataJSON());
+    }
+  });
+
+  const recurringCard = page.locator('#eventList .event-card')
+    .filter({ hasText: '24日の予定5' });
+  await recurringCard.getByRole('button', { name: '削除', exact: true }).click();
+
+  const dialog = page.locator('#reactusDeleteDialog');
+  await expect(dialog).toBeVisible();
+  await dialog.locator('[data-delete-scope="cancel"]').click();
+  await expect(dialog).not.toBeVisible();
+  expect(deletePayloads).toEqual([]);
+
+  await recurringCard.getByRole('button', { name: '削除', exact: true }).click();
+  await expect(dialog).toBeVisible();
+  const deleteRequest = page.waitForRequest(request => (
+    request.method() === 'POST' && new URL(request.url()).pathname === '/api/admin/delete'
+  ));
+  await dialog.locator('[data-delete-scope="future"]').click();
+  const request = await deleteRequest;
+  expect(request.postDataJSON()).toEqual({
+    calendarId: 'calendar-e2e@example.test',
+    eventId: 'day24-5',
+    scope: 'future',
+  });
+  await expect(page.locator('#notice')).toContainText('予定を削除しました');
+  await assertEventLoopResponsive(page);
+  expect(failures).toEqual([]);
+});

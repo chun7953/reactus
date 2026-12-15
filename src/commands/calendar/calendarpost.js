@@ -22,6 +22,14 @@ import {
     calendarDisplaySummary,
     resolveCalendarRoute,
 } from '../../lib/calendarRouting.js';
+import {
+    assertMemberCanUseMentions,
+    canViewGuildChannel,
+    fetchGuildChannel,
+    requireMemberManageChannel,
+    resolveInteractionMember,
+} from '../../lib/permissionUtils.js';
+import { invalidateWebScheduleCache } from '../../lib/webCalendarAdmin.js';
 
 const REPEAT_UNIT_CHOICES = [
     { name: '繰り返さない', value: 'once' },
@@ -279,11 +287,18 @@ export default {
     async execute(interaction) {
         await interaction.deferReply({ flags: [MessageFlags.Ephemeral] });
         const subcommand = interaction.options.getSubcommand();
-        const monitors = await get.monitorsByGuild(interaction.guildId);
-        const { calendar, auth } = await getCalendar();
 
         try {
+            const member = await resolveInteractionMember(interaction);
+
             if (subcommand === 'post') {
+                const channel = await requireMemberManageChannel({
+                    guild: interaction.guild,
+                    member,
+                    channel: interaction.channel,
+                    channelId: interaction.channelId,
+                });
+                const monitors = await get.monitorsByGuild(interaction.guildId);
                 const keyword = interaction.options.getString('keyword');
                 const monitor = selectMonitor(monitors, interaction.channelId, keyword);
                 if (!monitor) {
@@ -300,6 +315,15 @@ export default {
                 const recurrence = recurrenceFromInteraction(interaction, start);
                 const title = interaction.options.getString('title').trim();
                 const body = interaction.options.getString('body') || '';
+                const mentionRole = interaction.options.getRole('mention_role');
+                assertMemberCanUseMentions({
+                    guild: interaction.guild,
+                    member,
+                    channel,
+                    text: [title, body].filter(Boolean).join('\n'),
+                    roleIds: mentionRole ? [mentionRole.id] : [],
+                });
+                const { calendar, auth } = await getCalendar();
                 const event = await insertWithOptionalImage({
                     interaction,
                     calendar,
@@ -314,10 +338,18 @@ export default {
                         recurrence,
                     },
                 });
+                invalidateWebScheduleCache(interaction.guildId);
                 return interaction.editReply(`✅ 自動投稿をカレンダーへ登録しました。\n**${event.summary}**\n<t:${Math.floor(start.getTime() / 1000)}:F>${recurrence ? '\n🔁 繰り返し予定' : ''}${formatEventLink(event)}`);
             }
 
             if (subcommand === 'giveaway') {
+                const channel = await requireMemberManageChannel({
+                    guild: interaction.guild,
+                    member,
+                    channel: interaction.channel,
+                    channelId: interaction.channelId,
+                });
+                const monitors = await get.monitorsByGuild(interaction.guildId);
                 const monitor = selectMonitor(monitors, interaction.channelId, null, 'ラキショ');
                 if (!monitor) {
                     return interaction.editReply('このチャンネルに抽選用のカレンダー設定がありません。先に `/setcalendar` で設定してください。');
@@ -341,7 +373,16 @@ export default {
                 const activePrizes = prizes.filter(([prize, winners]) => prize && winners);
                 const prizeLines = activePrizes.map(([prize, winners]) => `【${prize.trim()}/${winners}】`);
                 const message = interaction.options.getString('message') || '';
+                const mentionRole = interaction.options.getRole('mention_role');
+                assertMemberCanUseMentions({
+                    guild: interaction.guild,
+                    member,
+                    channel,
+                    text: message,
+                    roleIds: mentionRole ? [mentionRole.id] : [],
+                });
                 const description = [prizeLines.join('\n'), message].filter(Boolean).join('\n');
+                const { calendar, auth } = await getCalendar();
                 const event = await insertWithOptionalImage({
                     interaction,
                     calendar,
@@ -356,18 +397,26 @@ export default {
                         recurrence,
                     },
                 });
+                invalidateWebScheduleCache(interaction.guildId);
                 return interaction.editReply(`✅ 抽選をカレンダーへ登録しました。\n**${activePrizes.map(([prize, winners]) => `${prize} × ${winners}名`).join(' / ')}**\n開始: <t:${Math.floor(start.getTime() / 1000)}:F>\n終了: <t:${Math.floor(end.getTime() / 1000)}:F>${recurrence ? '\n🔁 繰り返し予定' : ''}${formatEventLink(event)}`);
             }
 
             if (subcommand === 'list') {
                 const days = interaction.options.getInteger('days') || 30;
-                const byCalendar = new Map();
+                const monitors = await get.monitorsByGuild(interaction.guildId);
+                const visibleMonitors = [];
                 for (const monitor of monitors) {
+                    const channel = await fetchGuildChannel(interaction.guild, monitor.channel_id);
+                    if (canViewGuildChannel(member, channel)) visibleMonitors.push(monitor);
+                }
+                const byCalendar = new Map();
+                for (const monitor of visibleMonitors) {
                     if (!byCalendar.has(monitor.calendar_id)) byCalendar.set(monitor.calendar_id, []);
                     byCalendar.get(monitor.calendar_id).push(monitor);
                 }
-                if (byCalendar.size === 0) return interaction.editReply('このサーバーにはカレンダー監視が登録されていません。');
+                if (byCalendar.size === 0) return interaction.editReply('閲覧できるチャンネルにカレンダー監視が登録されていません。');
 
+                const { calendar } = await getCalendar();
                 const now = new Date();
                 const timeMax = new Date(now.getTime() + days * 24 * 60 * 60 * 1000);
                 const rows = [];
@@ -410,6 +459,8 @@ export default {
             if (subcommand === 'delete') {
                 const eventId = interaction.options.getString('event_id');
                 const scope = interaction.options.getString('scope') || 'instance';
+                const monitors = await get.monitorsByGuild(interaction.guildId);
+                const { calendar, auth } = await getCalendar();
                 const calendarIds = [...new Set(monitors.map(monitor => monitor.calendar_id))];
                 for (const calendarId of calendarIds) {
                     try {
@@ -417,7 +468,14 @@ export default {
                         const event = response.data;
                         const calendarMonitors = monitors.filter(monitor => monitor.calendar_id === calendarId);
                         const privateProperties = await resolveCalendarEventPrivateProperties(calendar, calendarId, event);
-                        if (!resolveCalendarRoute(event, calendarMonitors, privateProperties)) continue;
+                        const route = resolveCalendarRoute(event, calendarMonitors, privateProperties);
+                        if (!route) continue;
+                        await requireMemberManageChannel({
+                            guild: interaction.guild,
+                            member,
+                            channelId: route.monitor.channel_id,
+                            forceFetch: true,
+                        });
                         const deleteSeries = scope === 'series' && event.recurringEventId;
                         const deleteId = deleteSeries ? event.recurringEventId : event.id;
                         let assetId = privateProperties.reactusAssetId || null;
@@ -429,6 +487,7 @@ export default {
                         if (!event.recurringEventId || deleteSeries) {
                             await deleteCalendarPostImage(assetId, interaction.guildId).catch(() => {});
                         }
+                        invalidateWebScheduleCache(interaction.guildId);
                         return interaction.editReply(deleteSeries
                             ? '✅ 繰り返し予定をまとめて削除しました。'
                             : '✅ 予定を削除しました。');

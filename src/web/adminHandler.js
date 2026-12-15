@@ -8,14 +8,14 @@ import {
     revokeWebAdminSession,
 } from '../lib/webAdminAuth.js';
 import {
+    createWebSchedule,
     deleteWebSchedule,
     listWebSchedules,
 } from '../lib/webCalendarAdmin.js';
 import {
-    createWebSchedule,
     getWebScheduleDetail,
     updateWebSchedule,
-} from '../lib/webCalendarMentionService.js';
+} from '../lib/webCalendarEditService.js';
 import { duplicateWebSchedule } from '../lib/webCalendarDuplicateService.js';
 import { moveWebSchedule } from '../lib/webCalendarMoveService.js';
 import {
@@ -38,6 +38,11 @@ import {
     listWebReactionRules,
     updateWebReactionRule,
 } from '../lib/webAdminExtrasService.js';
+import {
+    assertMemberCanUseMentions,
+    canManageGuildChannel,
+    canViewGuildChannel,
+} from '../lib/permissionUtils.js';
 
 const SESSION_COOKIE = 'reactus_admin';
 const MAX_JSON_BYTES = 12 * 1024 * 1024;
@@ -137,9 +142,9 @@ function verifyOrigin(req) {
     }
 }
 
-async function authorize(req, client) {
+async function authorize(req, client, { getSession = getWebAdminSession } = {}) {
     const token = parseCookies(req.headers.cookie)[SESSION_COOKIE];
-    const session = await getWebAdminSession(token);
+    const session = await getSession(token);
     if (!session) return null;
     if (!client?.isReady?.()) return null;
     const guild = client.guilds.cache.get(session.guild_id)
@@ -160,15 +165,11 @@ function requireAdministrator(auth) {
 }
 
 function canViewChannel(auth, channel) {
-    if (!channel?.isTextBased?.() || channel?.isDMBased?.()) return false;
-    const permissions = channel.permissionsFor?.(auth.member);
-    return Boolean(permissions?.has(PermissionsBitField.Flags.ViewChannel));
+    return canViewGuildChannel(auth.member, channel);
 }
 
 function canManageChannel(auth, channel) {
-    if (!canViewChannel(auth, channel)) return false;
-    const permissions = channel.permissionsFor?.(auth.member);
-    return Boolean(permissions?.has(PermissionsBitField.Flags.ManageMessages));
+    return canManageGuildChannel(auth.member, channel);
 }
 
 function visibleChannelIds(auth) {
@@ -209,41 +210,45 @@ async function requireManageableChannel(auth, channelId) {
     return channel;
 }
 
-async function requireMonitorAccess(auth, monitorId) {
+async function requireMonitorAccess(auth, monitorId, { getMonitorsByGuild = get.monitorsByGuild } = {}) {
     const id = Number(monitorId);
     if (!Number.isInteger(id) || id < 1) {
         const error = new Error('投稿先を選択してください。');
         error.statusCode = 400;
         throw error;
     }
-    const monitors = await get.monitorsByGuild(auth.session.guild_id);
+    const monitors = await getMonitorsByGuild(auth.session.guild_id);
     const monitor = monitors.find(item => Number(item.id) === id);
     if (!monitor) {
         const error = new Error('投稿先設定が見つかりません。');
         error.statusCode = 404;
         throw error;
     }
-    await requireManageableChannel(auth, monitor.channel_id);
-    return monitor;
+    const channel = await requireManageableChannel(auth, monitor.channel_id);
+    return { monitor, channel };
 }
 
-async function requireEventAccess(auth, payload) {
-    const detail = await getWebScheduleDetail(auth.session.guild_id, {
+async function requireEventAccess(auth, payload, deps = {}) {
+    const fetchDetail = deps.getWebScheduleDetail || getWebScheduleDetail;
+    const detail = await fetchDetail(auth.session.guild_id, {
         calendarId: payload?.calendarId,
         eventId: payload?.eventId,
         scope: 'instance',
     });
-    await requireMonitorAccess(auth, detail.monitorId);
-    return detail;
+    const { monitor, channel } = await requireMonitorAccess(auth, detail.monitorId, deps);
+    return { detail, monitor, channel };
 }
 
-async function bootstrap(auth, { channelMode = 'cached' } = {}) {
+async function bootstrap(auth, { channelMode = 'cached' } = {}, services = {}) {
     const channels = auth.guild.channels.cache;
     const roles = auth.guild.roles.cache;
+    const getMonitors = services.getMonitorsByGuild || get.monitorsByGuild;
+    const getMainCalendar = services.currentMainCalendar || currentMainCalendar;
+    const getReactionRules = services.listWebReactionRules || listWebReactionRules;
     const [monitors, mainCalendarId, rawReactionRules] = await Promise.all([
-        get.monitorsByGuild(auth.session.guild_id),
-        currentMainCalendar(auth.session.guild_id),
-        listWebReactionRules(auth.session.guild_id, auth.guild),
+        getMonitors(auth.session.guild_id),
+        getMainCalendar(auth.session.guild_id),
+        getReactionRules(auth.session.guild_id, auth.guild),
     ]);
 
     if (channelMode === 'hydrate' || channelMode === 'refresh') {
@@ -328,17 +333,46 @@ async function searchGuildMembers(guild, rawQuery) {
     }
 }
 
-async function withBackup(guildId, result) {
-    const backupOk = await triggerAutoBackup(guildId).catch(() => false);
+async function withBackup(guildId, result, { triggerBackup = triggerAutoBackup } = {}) {
+    const backupOk = await triggerBackup(guildId).catch(() => false);
     return { ...result, backupOk };
 }
 
-export function createAdminHandler({ client }) {
+export function createAdminHandler({ client, deps = {} }) {
+    const services = {
+        consumeWebAdminLogin,
+        getWebAdminSession,
+        revokeWebAdminSession,
+        getMonitorsByGuild: get.monitorsByGuild,
+        currentMainCalendar,
+        listWebReactionRules,
+        createWebCalendarMonitor,
+        updateWebCalendarMonitor,
+        deleteWebCalendarMonitor,
+        clearWebMainCalendar,
+        setWebMainCalendar,
+        listWebSchedules,
+        getWebScheduleDetail,
+        createWebSchedule,
+        duplicateWebSchedule,
+        moveWebSchedule,
+        updateWebSchedule,
+        deleteWebSchedule,
+        listWebAnnouncements,
+        saveWebAnnouncement,
+        deleteWebAnnouncement,
+        createWebReactionRule,
+        updateWebReactionRule,
+        deleteWebReactionRule,
+        triggerBackup: triggerAutoBackup,
+        ...deps,
+    };
+
     return async function handleAdmin(req, res, requestUrl) {
         const { pathname, searchParams } = requestUrl;
 
         if (pathname === '/admin/login' && req.method === 'GET') {
-            const result = await consumeWebAdminLogin(searchParams.get('token'));
+            const result = await services.consumeWebAdminLogin(searchParams.get('token'));
             if (!result) {
                 redirect(res, '/admin?login=expired');
                 return true;
@@ -352,7 +386,7 @@ export function createAdminHandler({ client }) {
         let auth;
         try {
             auth = await withTimeout(
-                authorize(req, client),
+                authorize(req, client, { getSession: services.getWebAdminSession }),
                 ADMIN_AUTHORIZE_TIMEOUT_MS,
                 '管理画面への接続に時間がかかっています。再試行してください。',
             );
@@ -378,7 +412,7 @@ export function createAdminHandler({ client }) {
                     ? 'refresh'
                     : requestedChannelMode === '1' ? 'hydrate' : 'cached';
                 const payload = await withTimeout(
-                    bootstrap(auth, { channelMode }),
+                    bootstrap(auth, { channelMode }, services),
                     channelMode === 'cached' ? ADMIN_BOOTSTRAP_TIMEOUT_MS : ADMIN_CHANNEL_REFRESH_TIMEOUT_MS,
                     channelMode === 'cached'
                         ? '初期情報の読み込みに時間がかかっています。再試行してください。'
@@ -393,32 +427,45 @@ export function createAdminHandler({ client }) {
             }
             if (pathname === '/api/admin/calendar-monitors' && req.method === 'POST') {
                 const payload = await readJson(req);
-                await requireManageableChannel(auth, payload?.channelId);
-                const monitor = await createWebCalendarMonitor(auth.session.guild_id, payload, auth.guild);
-                sendJson(req, res, 201, await withBackup(auth.session.guild_id, { ok: true, monitor }));
+                const channel = await requireManageableChannel(auth, payload?.channelId);
+                assertMemberCanUseMentions({
+                    guild: auth.guild,
+                    member: auth.member,
+                    channel,
+                    roleIds: payload?.mentionRoleId ? [payload.mentionRoleId] : [],
+                });
+                const monitor = await services.createWebCalendarMonitor(auth.session.guild_id, payload, auth.guild);
+                sendJson(req, res, 201, await withBackup(auth.session.guild_id, { ok: true, monitor }, services));
                 return true;
             }
             if (pathname === '/api/admin/calendar-monitors/update' && req.method === 'POST') {
                 const payload = await readJson(req);
-                await requireManageableChannel(auth, payload?.channelId);
-                const monitor = await updateWebCalendarMonitor(auth.session.guild_id, payload, auth.guild);
-                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, monitor }));
+                await requireMonitorAccess(auth, payload?.id, services);
+                const channel = await requireManageableChannel(auth, payload?.channelId);
+                assertMemberCanUseMentions({
+                    guild: auth.guild,
+                    member: auth.member,
+                    channel,
+                    roleIds: payload?.mentionRoleId ? [payload.mentionRoleId] : [],
+                });
+                const monitor = await services.updateWebCalendarMonitor(auth.session.guild_id, payload, auth.guild);
+                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, monitor }, services));
                 return true;
             }
             if (pathname === '/api/admin/calendar-monitors/delete' && req.method === 'POST') {
                 const payload = await readJson(req);
-                await requireMonitorAccess(auth, payload?.id);
-                const result = await deleteWebCalendarMonitor(auth.session.guild_id, payload);
-                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, ...result }));
+                await requireMonitorAccess(auth, payload?.id, services);
+                const result = await services.deleteWebCalendarMonitor(auth.session.guild_id, payload);
+                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, ...result }, services));
                 return true;
             }
             if (pathname === '/api/admin/main-calendar' && req.method === 'POST') {
                 requireAdministrator(auth);
                 const payload = await readJson(req);
                 const result = payload?.clear
-                    ? await clearWebMainCalendar(auth.session.guild_id)
-                    : await setWebMainCalendar(auth.session.guild_id, payload?.calendarId);
-                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, ...result }));
+                    ? await services.clearWebMainCalendar(auth.session.guild_id)
+                    : await services.setWebMainCalendar(auth.session.guild_id, payload?.calendarId);
+                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, ...result }, services));
                 return true;
             }
             if (pathname === '/api/admin/events' && req.method === 'GET') {
@@ -426,59 +473,90 @@ export function createAdminHandler({ client }) {
                 const pastDays = Number(searchParams.get('pastDays') || 0);
                 const forceRefresh = searchParams.get('refresh') === '1';
                 const visibleIds = visibleChannelIds(auth);
-                const events = await listWebSchedules(auth.session.guild_id, days, pastDays, { forceRefresh });
+                const events = await services.listWebSchedules(auth.session.guild_id, days, pastDays, { forceRefresh });
                 sendJson(req, res, 200, {
                     events: events.filter(event => visibleIds.has(String(event.channelId))),
                 });
                 return true;
             }
             if (pathname === '/api/admin/event' && req.method === 'GET') {
-                const detail = await getWebScheduleDetail(auth.session.guild_id, {
+                const detail = await services.getWebScheduleDetail(auth.session.guild_id, {
                     calendarId: searchParams.get('calendarId'),
                     eventId: searchParams.get('eventId'),
                     scope: searchParams.get('scope') || 'instance',
                 });
-                await requireMonitorAccess(auth, detail.monitorId);
+                await requireMonitorAccess(auth, detail.monitorId, services);
                 sendJson(req, res, 200, { event: detail });
                 return true;
             }
             if (pathname === '/api/admin/schedules' && req.method === 'POST') {
                 const payload = await readJson(req);
-                await requireMonitorAccess(auth, payload?.monitorId);
-                const event = await createWebSchedule(auth.session.guild_id, payload);
+                const { channel } = await requireMonitorAccess(auth, payload?.monitorId, services);
+                assertMemberCanUseMentions({
+                    guild: auth.guild,
+                    member: auth.member,
+                    channel,
+                    text: payload?.type === 'giveaway'
+                        ? payload?.message
+                        : [payload?.title, payload?.body].filter(Boolean).join('\n'),
+                    mention: payload?.mention,
+                });
+                const event = await services.createWebSchedule(auth.session.guild_id, payload);
                 sendJson(req, res, 201, { ok: true, event: { id: event.id, summary: event.summary, htmlLink: event.htmlLink || null } });
                 return true;
             }
             if (pathname === '/api/admin/duplicate' && req.method === 'POST') {
                 const payload = await readJson(req);
-                await requireEventAccess(auth, payload);
-                const event = await duplicateWebSchedule(auth.session.guild_id, payload);
+                await requireEventAccess(auth, payload, services);
+                const event = await services.duplicateWebSchedule(auth.session.guild_id, payload);
                 sendJson(req, res, 201, { ok: true, event: { id: event.id, summary: event.summary, htmlLink: event.htmlLink || null } });
                 return true;
             }
             if (pathname === '/api/admin/move' && req.method === 'POST') {
                 const payload = await readJson(req);
-                await requireEventAccess(auth, payload);
-                const event = await moveWebSchedule(auth.session.guild_id, payload);
+                await requireEventAccess(auth, payload, services);
+                const event = await services.moveWebSchedule(auth.session.guild_id, payload);
                 sendJson(req, res, 200, { ok: true, event: { id: event.id, summary: event.summary, htmlLink: event.htmlLink || null } });
                 return true;
             }
             if (pathname === '/api/admin/update' && req.method === 'POST') {
                 const payload = await readJson(req);
-                await requireMonitorAccess(auth, payload?.monitorId);
-                const event = await updateWebSchedule(auth.session.guild_id, payload);
+                const { detail, channel } = await requireEventAccess(auth, payload, services);
+                if (
+                    payload?.monitorId !== undefined
+                    && payload?.monitorId !== null
+                    && String(payload.monitorId) !== ''
+                    && String(payload.monitorId) !== String(detail.monitorId)
+                ) {
+                    const error = new Error('予定の編集時に投稿先を変更することはできません。');
+                    error.statusCode = 403;
+                    throw error;
+                }
+                assertMemberCanUseMentions({
+                    guild: auth.guild,
+                    member: auth.member,
+                    channel,
+                    text: payload?.type === 'giveaway'
+                        ? payload?.message
+                        : [payload?.title, payload?.body].filter(Boolean).join('\n'),
+                    mention: payload?.mention,
+                });
+                const event = await services.updateWebSchedule(auth.session.guild_id, {
+                    ...payload,
+                    monitorId: detail.monitorId,
+                });
                 sendJson(req, res, 200, { ok: true, event: { id: event.id, summary: event.summary, htmlLink: event.htmlLink || null } });
                 return true;
             }
             if (pathname === '/api/admin/delete' && req.method === 'POST') {
                 const payload = await readJson(req);
-                await requireEventAccess(auth, payload);
-                sendJson(req, res, 200, { ok: true, ...(await deleteWebSchedule(auth.session.guild_id, payload)) });
+                await requireEventAccess(auth, payload, services);
+                sendJson(req, res, 200, { ok: true, ...(await services.deleteWebSchedule(auth.session.guild_id, payload)) });
                 return true;
             }
             if (pathname === '/api/admin/announcements' && req.method === 'GET') {
                 const visibleIds = visibleChannelIds(auth);
-                const announcements = await listWebAnnouncements(auth.session.guild_id, auth.guild);
+                const announcements = await services.listWebAnnouncements(auth.session.guild_id, auth.guild);
                 sendJson(req, res, 200, {
                     announcements: announcements.filter(item => visibleIds.has(String(item.channelId))),
                 });
@@ -486,42 +564,48 @@ export function createAdminHandler({ client }) {
             }
             if (pathname === '/api/admin/announcements' && req.method === 'POST') {
                 const payload = await readJson(req);
-                await requireManageableChannel(auth, payload?.channelId);
-                const announcement = await saveWebAnnouncement(auth.session.guild_id, payload, auth.guild);
-                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, announcement }));
+                const channel = await requireManageableChannel(auth, payload?.channelId);
+                assertMemberCanUseMentions({
+                    guild: auth.guild,
+                    member: auth.member,
+                    channel,
+                    text: payload?.message,
+                });
+                const announcement = await services.saveWebAnnouncement(auth.session.guild_id, payload, auth.guild);
+                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, announcement }, services));
                 return true;
             }
             if (pathname === '/api/admin/announcements/delete' && req.method === 'POST') {
                 const payload = await readJson(req);
                 await requireManageableChannel(auth, payload?.channelId);
-                const result = await deleteWebAnnouncement(auth.session.guild_id, payload, auth.guild);
-                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, ...result }));
+                const result = await services.deleteWebAnnouncement(auth.session.guild_id, payload, auth.guild);
+                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, ...result }, services));
                 return true;
             }
             if (pathname === '/api/admin/reactions' && req.method === 'POST') {
                 const payload = await readJson(req);
                 await requireManageableChannel(auth, payload?.channelId);
-                const rule = await createWebReactionRule(auth.session.guild_id, payload, auth.guild);
-                sendJson(req, res, 201, await withBackup(auth.session.guild_id, { ok: true, rule }));
+                const rule = await services.createWebReactionRule(auth.session.guild_id, payload, auth.guild);
+                sendJson(req, res, 201, await withBackup(auth.session.guild_id, { ok: true, rule }, services));
                 return true;
             }
             if (pathname === '/api/admin/reactions/update' && req.method === 'POST') {
                 const payload = await readJson(req);
                 await requireManageableChannel(auth, payload?.originalChannelId);
                 await requireManageableChannel(auth, payload?.channelId);
-                const rule = await updateWebReactionRule(auth.session.guild_id, payload, auth.guild);
-                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, rule }));
+                const rule = await services.updateWebReactionRule(auth.session.guild_id, payload, auth.guild);
+                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, rule }, services));
                 return true;
             }
             if (pathname === '/api/admin/reactions/delete' && req.method === 'POST') {
                 const payload = await readJson(req);
                 await requireManageableChannel(auth, payload?.channelId);
-                const result = await deleteWebReactionRule(auth.session.guild_id, payload);
-                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, ...result }));
+                const result = await services.deleteWebReactionRule(auth.session.guild_id, payload);
+                sendJson(req, res, 200, await withBackup(auth.session.guild_id, { ok: true, ...result }, services));
                 return true;
             }
             if (pathname === '/api/admin/logout' && req.method === 'POST') {
-                await revokeWebAdminSession(auth.token);
+                await services.revokeWebAdminSession(auth.token);
                 res.writeHead(204, { 'Set-Cookie': clearSessionCookie(), 'Cache-Control': 'no-store' });
                 res.end();
                 return true;

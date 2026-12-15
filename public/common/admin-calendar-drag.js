@@ -87,8 +87,10 @@ async function moveEvent(event, newDate) {
         newDate,
       }),
     });
-    sessionStorage.setItem('reactusCalendarMoveFlash', `「${title}」を ${newDate.replaceAll('-', '/')} へ移動しました。`);
-    location.reload();
+    showNotice(`「${title}」を ${newDate.replaceAll('-', '/')} へ移動しました。`);
+    document.dispatchEvent(new CustomEvent('reactus:schedules-mutated', {
+      detail: { action: 'move', source: 'calendar-drag' },
+    }));
   } catch (error) {
     showNotice(error.message, true);
   }

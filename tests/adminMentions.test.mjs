@@ -6,7 +6,8 @@ const adminPath = new URL('../public/admin.js', import.meta.url);
 const mentionsPath = new URL('../public/common/admin-mentions.js', import.meta.url);
 const loaderPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
 const handlerPath = new URL('../src/web/adminHandler.js', import.meta.url);
-const servicePath = new URL('../src/lib/webCalendarMentionService.js', import.meta.url);
+const editServicePath = new URL('../src/lib/webCalendarEditService.js', import.meta.url);
+const calendarMentionsPath = new URL('../src/lib/calendarMentions.js', import.meta.url);
 
 test('core admin owns the rich mention editor before the Discord preview enhancement', async () => {
     const [admin, loader] = await Promise.all([
@@ -54,18 +55,20 @@ test('admin exposes on-demand Discord member search instead of bootstrapping all
     assert.doesNotMatch(handler, /members:\s*\[\.\.\.auth\.guild\.members/);
 });
 
-test('calendar admin routes create, read and update through the rich mention service', async () => {
-    const handler = await readFile(handlerPath, 'utf8');
-    assert.match(handler, /from '\.\.\/lib\/webCalendarMentionService\.js'/);
-    const service = await readFile(servicePath, 'utf8');
-    assert.match(service, /payloadWithRichMention/);
-    assert.match(service, /patchMentionMetadata/);
-    assert.match(service, /extractTargets/);
+test('calendar admin routes create, read and update directly through unified calendar services without a 2-PATCH wrapper', async () => {
+    const [handler, editService] = await Promise.all([
+        readFile(handlerPath, 'utf8'),
+        readFile(editServicePath, 'utf8'),
+    ]);
+    assert.match(handler, /from '\.\.\/lib\/webCalendarAdmin\.js'/);
+    assert.match(handler, /from '\.\.\/lib\/webCalendarEditService\.js'/);
+    assert.doesNotMatch(handler, /webCalendarMentionService/);
+    assert.match(editService, /mergeDetailMentions/);
 });
 
 test('calendar editor merges structured metadata with inline legacy mention tokens', async () => {
-    const service = await readFile(servicePath, 'utf8');
-    assert.match(service, /detail\.mention\?\.mode === 'custom' \? \(detail\.mention\.targets \|\| \[\]\) : \[\]/);
-    assert.match(service, /\.\.\.extracted\.targets/);
-    assert.match(service, /targets = uniqueTargets\(targets\)/);
+    const source = await readFile(calendarMentionsPath, 'utf8');
+    assert.match(source, /detail\.mention\?\.mode === 'custom' \? \(detail\.mention\.targets \|\| \[\]\) : \[\]/);
+    assert.match(source, /\.\.\.extracted\.targets/);
+    assert.match(source, /targets = uniqueTargets\(targets\)/);
 });
