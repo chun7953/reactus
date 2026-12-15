@@ -371,8 +371,8 @@ export async function checkFinishedGiveaways(client, activeGiveaways, now = new 
 
 async function checkScheduledGiveaways(client) {
     const now = new Date();
-    const scheduledGiveaways = await get.allScheduledGiveaways();
-    const dueGiveaways = scheduledGiveaways.filter(g => new Date(g.start_time) <= now);
+    const dueGiveaways = await get.dueScheduledGiveaways(now);
+    if (dueGiveaways.length === 0) return;
     const pool = await getDBPool();
 
     for (const scheduled of dueGiveaways) {
@@ -498,8 +498,8 @@ async function runHighFrequencyTasks(client) {
     try {
         await recoverInterruptedGiveaways();
         const now = new Date();
-        const activeGiveaways = await get.allActiveGiveaways();
-        await checkFinishedGiveaways(client, activeGiveaways, now);
+        const dueGiveaways = await get.dueGiveaways(now);
+        await checkFinishedGiveaways(client, dueGiveaways, now);
         await checkScheduledGiveaways(client);
     } catch (error) { console.error('[TaskMonitor] 高頻度タスクループ中にエラー:', error); }
 }
@@ -507,8 +507,8 @@ async function runHighFrequencyTasks(client) {
 // Validation is housekeeping, not a prerequisite for timely draw/start.
 async function runGiveawayValidation(client) {
     const now = new Date();
-    const activeGiveaways = await get.allActiveGiveaways();
-    await validateActiveGiveaways(client, activeGiveaways.filter(g => new Date(g.end_time) > now));
+    const activeGiveaways = await get.giveawaysForValidation(now);
+    await validateActiveGiveaways(client, activeGiveaways);
 }
 
 async function runLowFrequencyTasks(client) {
