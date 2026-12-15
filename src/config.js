@@ -5,11 +5,20 @@ dotenv.config();
 
 const DEFAULT_PORT = 8080;
 const DEFAULT_PUBLIC_BASE_URL = 'https://reactus.fly.dev';
+export const DEFAULT_DB_POOL_MAX = 3;
 
 export function parsePort(value, fallback = DEFAULT_PORT) {
     const candidate = value === undefined || value === '' ? fallback : Number(value);
     if (!Number.isInteger(candidate) || candidate < 1 || candidate > 65535) {
         throw new RangeError('PORT must be an integer between 1 and 65535.');
+    }
+    return candidate;
+}
+
+export function parseDbPoolMax(value, fallback = DEFAULT_DB_POOL_MAX) {
+    const candidate = value === undefined || value === '' ? fallback : Number(value);
+    if (!Number.isInteger(candidate) || candidate < 1 || candidate > 20) {
+        throw new RangeError('DB_POOL_MAX must be an integer between 1 and 20.');
     }
     return candidate;
 }
@@ -36,6 +45,7 @@ export function buildConfig(environment = process.env) {
         database: {
             connectionString: environment.DATABASE_URL,
             migrationTargetConnectionString: environment.MIGRATION_TARGET_DATABASE_URL,
+            poolMax: parseDbPoolMax(environment.DB_POOL_MAX),
         },
         sheets: {
             spreadsheetId: environment.SPREADSHEET_ID,

@@ -48,12 +48,12 @@ test('calendar cache uses stale-while-revalidate and survives Fly deploys throug
   assert.match(source, /using stale memory cache/);
   assert.match(source, /using persisted cache/);
   assert.match(source, /writeCalendarAdminSnapshot/);
-  assert.match(source, /warmAllWebScheduleCaches/);
+  assert.doesNotMatch(source, /warmAllWebScheduleCaches/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS web_calendar_snapshots/);
   assert.match(database, /events JSONB NOT NULL/);
   assert.doesNotMatch(snapshot, /CREATE TABLE IF NOT EXISTS web_calendar_snapshots/);
   assert.match(snapshot, /ON CONFLICT \(guild_id, forward_days, past_days\)/);
-  assert.match(ready, /warmAllWebScheduleCaches\(\)/);
+  assert.doesNotMatch(ready, /warmAllWebScheduleCaches/);
 });
 
 test('normal event reads use cache while refresh=1 forces a Google Calendar reload', async () => {

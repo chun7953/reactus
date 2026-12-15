@@ -6,15 +6,28 @@ import { get, getDBPool } from './settingsCache.js';
 import { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder } from 'discord.js';
 import { logSystemNotice } from './logger.js';
 import { recordNotification, loadRecordedNotifications } from './notificationDelivery.js';
-import { calendarPostPayload, deliverCalendarItem, hasCalendarDeliveryAttempt } from './calendarDelivery.js';
+import {
+    calendarPostPayload,
+    deliverCalendarItem,
+    hasCalendarDeliveryAttempt,
+    hasPostedCalendarDelivery,
+} from './calendarDelivery.js';
 import { applyConfiguredAutoReactions } from './autoReactionService.js';
 import {
     claimFinishedGiveaway,
     completeClaimedGiveaway,
     failClaimedGiveaway,
+    giveawayResultNotificationKey,
+    isPermanentGiveawayDeliveryError,
+    persistClaimedGiveawayWinners,
     pickRandomWinners,
     recoverStaleGiveawayClaims,
+    releaseClaimedGiveaway,
 } from './giveawayLifecycle.js';
+import {
+    buildEndedGiveawayEmbed,
+    runExclusiveGiveawayMessageOp,
+} from './giveawayMessageSync.js';
 import { buildCalendarNotificationKey } from './calendarNotificationKey.js';
 import { getCalendarPostImage } from './calendarPostAssets.js';
 import { reconcileCalendarPostAssets } from './calendarAssetReconciliation.js';
@@ -50,17 +63,19 @@ async function eventImageFile(properties, guildId) {
 // The delivery journal owns retries. Never overwrite an already-open or
 // ended message on recovery, since its participant count may have changed.
 async function openDeliveredGiveaway(pool, message, marker) {
-    const button = message.components?.[0]?.components?.[0];
-    if (button?.customId !== 'giveaway_participate' || !button.disabled) return;
-    const { rows } = await pool.query(
-        "SELECT 1 FROM giveaways WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()",
-        [message.id],
-    );
-    if (!rows.length) return;
-    const embed = EmbedBuilder.from(message.embeds[0])
-        .setFooter({ text: `メッセージID: ${message.id} | ${marker}` });
-    const row = new ActionRowBuilder().addComponents(ButtonBuilder.from(button).setDisabled(false));
-    await message.edit({ embeds: [embed], components: [row] });
+    await runExclusiveGiveawayMessageOp(message.client, message.id, async () => {
+        const button = message.components?.[0]?.components?.[0];
+        if (button?.customId !== 'giveaway_participate' || !button.disabled) return;
+        const { rows } = await pool.query(
+            "SELECT 1 FROM giveaways WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()",
+            [message.id],
+        );
+        if (!rows.length) return;
+        const embed = EmbedBuilder.from(message.embeds[0])
+            .setFooter({ text: `メッセージID: ${message.id} | ${marker}` });
+        const row = new ActionRowBuilder().addComponents(ButtonBuilder.from(button).setDisabled(false));
+        await message.edit({ embeds: [embed], components: [row] });
+    });
 }
 
 async function checkCalendarEvents(client) {
@@ -192,6 +207,7 @@ async function checkCalendarEvents(client) {
                                         slot: 'supplement',
                                         startTime: event.start.dateTime || event.start.date,
                                         buildPayload: marker => calendarPostPayload(marker, content || undefined, imageFile),
+                                        onPosted: posted => applyConfiguredAutoReactions(posted),
                                     });
                                 }
                                 await recordNotification(pool, notificationKey);
@@ -235,48 +251,120 @@ async function checkCalendarEvents(client) {
     } catch (error) { console.error('[TaskMonitor] カレンダーチェック中に予期せぬエラーが発生しました:', error); }
 }
 
-async function checkFinishedGiveaways(client, activeGiveaways, now = new Date()) {
+export async function checkFinishedGiveaways(client, activeGiveaways, now = new Date(), {
+    getPool = getDBPool,
+    deliverItem = deliverCalendarItem,
+    checkPosted = hasPostedCalendarDelivery,
+    pickWinners = pickRandomWinners,
+    logger = console,
+} = {}) {
     const finishedGiveaways = activeGiveaways.filter(g => new Date(g.end_time) <= now);
     if (finishedGiveaways.length === 0) return;
-    const pool = await getDBPool();
+    const pool = await getPool();
     for (const candidate of finishedGiveaways) {
         let giveaway;
         try {
             giveaway = await claimFinishedGiveaway(pool, candidate.message_id);
             if (!giveaway) continue;
 
-            const channel = await client.channels.fetch(giveaway.channel_id).catch(() => null);
-            if (!channel) {
-                await failClaimedGiveaway(pool, giveaway.message_id);
-                continue;
-            }
-            const message = await channel.messages.fetch(giveaway.message_id).catch(() => null);
-            if (!message) {
-                await failClaimedGiveaway(pool, giveaway.message_id);
-                continue;
-            }
+            // Step 1: Choose and durably persist winners BEFORE delivering to Discord,
+            // reusing any already-persisted winners across retries or crash recovery.
             const participants = giveaway.participants || [];
-            const winners = pickRandomWinners(participants, giveaway.winner_count);
-            const winnerMentions = winners.map(id => `<@${id}>`).join(' ');
-            const resultEmbed = new EmbedBuilder().setTitle(`🎉 抽選終了: ${giveaway.prize}`).setColor(0x2ECC71).setTimestamp(new Date(giveaway.end_time));
-            if (winners.length > 0) {
-                resultEmbed.setDescription(`**当選者:**\n${winnerMentions}\n\nおめでとうございます！🎉`);
-            } else {
-                resultEmbed.setDescription('参加者がいなかったため、当選者はいません。');
+            const winners = Array.isArray(giveaway.winners)
+                ? giveaway.winners
+                : await persistClaimedGiveawayWinners(
+                    pool,
+                    giveaway.message_id,
+                    pickWinners(participants, giveaway.winner_count),
+                );
+            if (!Array.isArray(winners)) continue;
+
+            // Step 2: Deliver the winner announcement idempotently via the durable journal.
+            // If a previous run already committed POSTED before crashing, skip sending.
+            const resultKey = giveawayResultNotificationKey(giveaway.message_id);
+            let channel = null;
+            const alreadyPostedId = await checkPosted(pool, resultKey, 'result');
+            if (!alreadyPostedId) {
+                try {
+                    channel = await client.channels.fetch(giveaway.channel_id);
+                    if (!channel) {
+                        const notFoundError = new Error(`Channel ${giveaway.channel_id} not found`);
+                        notFoundError.code = 10003;
+                        throw notFoundError;
+                    }
+                } catch (channelError) {
+                    if (isPermanentGiveawayDeliveryError(channelError)) {
+                        logger.error(`抽選 ${candidate.message_id} のチャンネル取得が恒久失敗したため ERRORED に設定:`, channelError);
+                        await failClaimedGiveaway(pool, giveaway.message_id);
+                    } else {
+                        logger.warn(`抽選 ${candidate.message_id} のチャンネル取得が一時失敗したため再試行します:`, channelError?.message || channelError);
+                        await releaseClaimedGiveaway(pool, giveaway.message_id);
+                    }
+                    continue;
+                }
+
+                const winnerMentions = winners.map(id => `<@${id}>`).join(' ');
+                try {
+                    await deliverItem({
+                        pool,
+                        channel,
+                        notificationKey: resultKey,
+                        slot: 'result',
+                        startTime: giveaway.end_time,
+                        buildPayload: marker => {
+                            const resultEmbed = new EmbedBuilder()
+                                .setTitle(`🎉 抽選終了: ${giveaway.prize}`)
+                                .setColor(0x2ECC71)
+                                .setTimestamp(new Date(giveaway.end_time))
+                                .setFooter({ text: marker });
+                            if (winners.length > 0) {
+                                resultEmbed.setDescription(`**当選者:**\n${winnerMentions}\n\nおめでとうございます！🎉`);
+                            } else {
+                                resultEmbed.setDescription('参加者がいなかったため、当選者はいません。');
+                            }
+                            return {
+                                ...(winnerMentions ? { content: winnerMentions } : {}),
+                                embeds: [resultEmbed],
+                            };
+                        },
+                        logger,
+                    });
+                } catch (deliveryError) {
+                    if (isPermanentGiveawayDeliveryError(deliveryError)) {
+                        logger.error(`抽選 ${candidate.message_id} の結果配信が恒久失敗したため ERRORED に設定:`, deliveryError);
+                        await failClaimedGiveaway(pool, giveaway.message_id);
+                    } else {
+                        // Transient failure (network timeout, 5xx, active claim, history error):
+                        // keep ENDING so recovery reconciles safely against Discord history.
+                        logger.warn(`抽選 ${candidate.message_id} の結果配信が一時失敗しました (安全復旧待ち):`, deliveryError?.message || deliveryError);
+                    }
+                    continue;
+                }
             }
-            await channel.send({ content: winnerMentions, embeds: [resultEmbed] });
-            const baseEmbed = message.embeds?.[0]
-                ? EmbedBuilder.from(message.embeds[0])
-                : new EmbedBuilder().setTitle(`🎉 景品: ${giveaway.prize}`);
-            const endedEmbed = baseEmbed
-                .setDescription(`**終了しました**\n参加者: ${participants.length}名\n当選者: ${winnerMentions || 'なし'}`)
-                .setColor(0x95A5A6);
-            await message.edit({ embeds: [endedEmbed], components: [] });
+
+            // Step 3: Delivery is durably POSTED; finalize giveaway state to ENDED.
             await completeClaimedGiveaway(pool, giveaway.message_id, winners);
-            console.log(`抽選「${giveaway.prize}」が終了しました。当選者が発表されました。`);
+
+            // Step 4: Best-effort update of the original giveaway message, serialized
+            // against any in-flight participant display edits. Failures never revert ENDED.
+            try {
+                const targetChannel = channel || await client.channels.fetch(giveaway.channel_id);
+                if (targetChannel?.messages?.fetch) {
+                    await runExclusiveGiveawayMessageOp(client, giveaway.message_id, async () => {
+                        const originalMessage = await targetChannel.messages.fetch(giveaway.message_id);
+                        if (!originalMessage) return;
+                        const endedEmbed = buildEndedGiveawayEmbed(giveaway, winners, originalMessage.embeds?.[0]);
+                        await originalMessage.edit({ embeds: [endedEmbed], components: [] });
+                    });
+                }
+            } catch (editError) {
+                logger.warn(`抽選 ${giveaway.message_id} の元メッセージ終了表示更新に失敗 (抽選結果は確定済み):`, editError?.message || editError);
+            }
+
+            logger.log(`抽選「${giveaway.prize}」が終了しました。当選者が発表されました。`);
         } catch (error) {
-            console.error(`抽選 ${candidate.message_id} の処理中にエラー:`, error);
-            if (giveaway) await failClaimedGiveaway(pool, giveaway.message_id);
+            // Do not mark ERRORED on unexpected/transient DB errors; leave ENDING for safe recovery.
+            logger.error(`抽選 ${candidate.message_id} の処理中にエラー:`, error);
         }
     }
 }
@@ -429,22 +517,32 @@ async function runLowFrequencyTasks(client) {
     } catch (error) { console.error('[TaskMonitor] 低頻度タスクループ中にエラー:', error); }
 }
 
-async function cleanupExpiredJournals() {
-    const pool = await getDBPool();
+export async function cleanupExpiredJournals({ getPool = getDBPool, logger = console } = {}) {
+    const pool = await getPool();
     try {
         const [deliveryResult, tokenResult, sessionResult] = await Promise.all([
-            pool.query("DELETE FROM calendar_giveaway_posts WHERE claimed_at < NOW() - INTERVAL '30 days'"),
+            pool.query(
+                `DELETE FROM calendar_giveaway_posts
+                 WHERE status = 'POSTED'
+                   AND claimed_at < NOW() - INTERVAL '30 days'
+                   AND NOT EXISTS (
+                       SELECT 1 FROM giveaways g
+                       WHERE g.status = 'ENDING'
+                         AND g.guild_id = calendar_giveaway_posts.guild_id
+                         AND g.channel_id = calendar_giveaway_posts.channel_id
+                   )`,
+            ),
             pool.query('DELETE FROM web_admin_login_tokens WHERE expires_at < NOW()'),
             pool.query('DELETE FROM web_admin_sessions WHERE expires_at < NOW()'),
         ]);
         const pruned = (deliveryResult.rowCount || 0) + (tokenResult.rowCount || 0) + (sessionResult.rowCount || 0);
         if (pruned > 0) {
-            console.log(
+            logger.log(
                 `[TaskMonitor] 期限切れレコードを整理しました (delivery=${deliveryResult.rowCount || 0}, loginTokens=${tokenResult.rowCount || 0}, sessions=${sessionResult.rowCount || 0})。`,
             );
         }
     } catch (error) {
-        console.error('[TaskMonitor] 期限切れジャーナルのクリーンアップ中にエラー:', error);
+        logger.error('[TaskMonitor] 期限切れジャーナルのクリーンアップ中にエラー:', error);
     }
 }
 

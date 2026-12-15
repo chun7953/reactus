@@ -35,6 +35,14 @@ export function isCalendarDeliveryMarkerEmbed(embed) {
         && (!data.type || data.type === 'rich'));
 }
 
+export function hasCalendarDeliveryMarker(message) {
+    if (!Array.isArray(message?.embeds) || message.embeds.length === 0) return false;
+    return message.embeds.some(embed => {
+        const footer = String((embed?.data ?? embed)?.footer?.text || '');
+        return /(?:^|\| )Reactus投稿: [a-f0-9]{24}$/.test(footer);
+    });
+}
+
 export function calendarPostPayload(marker, content, imageFile) {
     return { content, ...(imageFile ? { files: [imageFile] } : {}), embeds: [{ footer: { text: marker } }] };
 }
@@ -42,6 +50,14 @@ export function calendarPostPayload(marker, content, imageFile) {
 export async function hasCalendarDeliveryAttempt(pool, notificationKey, slot) {
     const result = await pool.query('SELECT 1 FROM calendar_giveaway_posts WHERE delivery_id = $1', [calendarDeliveryId(notificationKey, slot)]);
     return result.rows.length > 0;
+}
+
+export async function hasPostedCalendarDelivery(pool, notificationKey, slot) {
+    const result = await pool.query(
+        "SELECT message_id FROM calendar_giveaway_posts WHERE delivery_id = $1 AND status = 'POSTED'",
+        [calendarDeliveryId(notificationKey, slot)],
+    );
+    return result.rows[0]?.message_id || null;
 }
 
 async function claimDelivery(pool, deliveryId, channel) {
@@ -105,7 +121,7 @@ export async function findExistingCalendarMessage(channel, deliveryId, startTime
             if (createdAtMs(message) < cutoff) return null;
             if (message.author?.id !== botId) continue;
             if (message.embeds?.some(embed => {
-                const footer = String(embed.footer?.text || '');
+                const footer = String((embed?.data ?? embed)?.footer?.text || '');
                 return footer === marker || footer === `メッセージID: ${message.id} | ${marker}`;
             })) {
                 return message;

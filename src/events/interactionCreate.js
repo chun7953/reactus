@@ -5,80 +5,20 @@ import { logCommandError } from '../lib/logger.js';
 import { getDBPool } from '../lib/settingsCache.js';
 import { toggleGiveawayParticipant } from '../lib/giveawayParticipation.js';
 import { providerTelemetry } from '../lib/providerTelemetry.js';
-
-const GIVEAWAY_DISPLAY_COOLDOWN_MS = 2000;
-const giveawayDisplayStatesByClient = new WeakMap();
-
-function getGiveawayDisplayMap(client) {
-    if (!client || typeof client !== 'object') return new Map();
-    let map = giveawayDisplayStatesByClient.get(client);
-    if (!map) {
-        map = new Map();
-        giveawayDisplayStatesByClient.set(client, map);
-    }
-    return map;
-}
-
-async function scheduleGiveawayDisplayUpdate(client, messageId, updateFn, {
-    cooldownMs = GIVEAWAY_DISPLAY_COOLDOWN_MS,
-    logger = console,
-} = {}) {
-    const states = getGiveawayDisplayMap(client);
-    let state = states.get(messageId);
-    if (!state) {
-        state = { inFlight: false, cooldownUntil: 0, pendingFn: null, timer: null };
-        states.set(messageId, state);
-    }
-
-    const scheduleNext = () => {
-        if (state.timer) return;
-        const waitMs = Math.max(0, state.cooldownUntil - Date.now());
-        if (waitMs === 0 && !state.pendingFn) {
-            if (!state.inFlight) states.delete(messageId);
-            return;
-        }
-        state.timer = setTimeout(() => {
-            state.timer = null;
-            if (state.inFlight) return;
-            const nextFn = state.pendingFn;
-            state.pendingFn = null;
-            if (nextFn) {
-                void runUpdate(nextFn);
-            } else {
-                states.delete(messageId);
-            }
-        }, waitMs);
-        state.timer.unref?.();
-    };
-
-    const runUpdate = async (fn) => {
-        state.inFlight = true;
-        try {
-            await fn();
-        } catch (error) {
-            logger.error('[Giveaway] Participant display update failed:', error);
-        } finally {
-            state.inFlight = false;
-            state.cooldownUntil = Date.now() + cooldownMs;
-            scheduleNext();
-        }
-    };
-
-    if (!state.inFlight && !state.timer && Date.now() >= state.cooldownUntil) {
-        await runUpdate(updateFn);
-        return;
-    }
-
-    state.pendingFn = updateFn;
-    if (!state.inFlight) {
-        scheduleNext();
-    }
-}
+import {
+    GIVEAWAY_DISPLAY_COOLDOWN_MS,
+    loadAuthoritativeGiveaway,
+    scheduleGiveawayDisplaySync,
+} from '../lib/giveawayMessageSync.js';
 
 // A failed interaction must not escape to the process-level shutdown handler.
 export async function handleGiveawayParticipation(interaction, {
-    getPool = getDBPool, toggleParticipant = toggleGiveawayParticipant, logger = console,
-    telemetry = providerTelemetry, displayCooldownMs = GIVEAWAY_DISPLAY_COOLDOWN_MS,
+    getPool = getDBPool,
+    toggleParticipant = toggleGiveawayParticipant,
+    loadGiveaway = loadAuthoritativeGiveaway,
+    logger = console,
+    telemetry = providerTelemetry,
+    displayCooldownMs = GIVEAWAY_DISPLAY_COOLDOWN_MS,
 } = {}) {
     const started = performance.now();
     const arrivalAgeMs = Date.now() - interaction.createdTimestamp;
@@ -97,9 +37,11 @@ export async function handleGiveawayParticipation(interaction, {
         logger.warn('[Giveaway] Slow initial response:', { arrivalAgeMs, ackMs });
     }
 
+    let pool;
     let giveaway;
     try {
-        giveaway = await toggleParticipant(await getPool(), interaction.message.id, interaction.user.id);
+        pool = await getPool();
+        giveaway = await toggleParticipant(pool, interaction.message.id, interaction.user.id);
     } catch (error) {
         logger.error('[Giveaway] Participant database update failed:', error);
         try {
@@ -121,24 +63,14 @@ export async function handleGiveawayParticipation(interaction, {
     }
     if (!giveaway) return;
 
-    await scheduleGiveawayDisplayUpdate(
-        interaction.client,
-        interaction.message.id,
-        async () => {
-            const existingEmbed = interaction.message.embeds?.[0];
-            const currentHostValue = existingEmbed?.fields?.[2]?.value || `ボット(${interaction.client.user.username})`;
-            const baseEmbed = existingEmbed
-                ? EmbedBuilder.from(existingEmbed)
-                : new EmbedBuilder().setTitle(`🎉 景品: ${giveaway.prize}`).setColor(0x5865F2);
-            const newEmbed = baseEmbed.setFields(
-                { name: '当選者数', value: `${giveaway.winner_count}名`, inline: true },
-                { name: '参加者', value: `${giveaway.participants.length}名`, inline: true },
-                { name: '主催者', value: currentHostValue },
-            );
-            await interaction.message.edit({ embeds: [newEmbed] });
-        },
-        { cooldownMs: displayCooldownMs, logger },
-    );
+    await scheduleGiveawayDisplaySync(interaction.client, interaction.message.id, {
+        pool,
+        message: interaction.message,
+        fallbackHost: `ボット(${interaction.client.user.username})`,
+        loadGiveaway,
+        cooldownMs: displayCooldownMs,
+        logger,
+    });
 }
 
 const IGNORABLE_INTERACTION_ERROR_CODES = new Set([10062, 40060]);

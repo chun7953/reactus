@@ -9,7 +9,7 @@ import { handleGiveawayParticipation } from '../src/events/interactionCreate.js'
 
 const silentLogger = { log() {}, warn() {}, error() {} };
 
-test('database manager allocates max=5 pool normally and max=2 only for temporary migration source', async () => {
+test('database manager defaults to max=3 pool, supports poolMax override, and caps migration source at 2', async () => {
     const poolCalls = [];
     const fakePool = () => ({ query: async () => ({ rows: [] }), end: async () => {} });
 
@@ -25,6 +25,20 @@ test('database manager allocates max=5 pool normally and max=2 only for temporar
     });
     await standard.initializeDatabase();
     await standard.closeDatabase();
+
+    const tuned = createDatabaseManager({
+        connectionString: 'postgres://tuned',
+        poolMax: 5,
+        createPoolFn: (url, max) => {
+            poolCalls.push({ url, max });
+            return fakePool();
+        },
+        createTablesFn: async () => {},
+        migrateLegacyCalendarClaimsFn: async () => {},
+        logger: silentLogger,
+    });
+    await tuned.initializeDatabase();
+    await tuned.closeDatabase();
 
     const migrating = createDatabaseManager({
         connectionString: 'postgres://old',
@@ -42,9 +56,10 @@ test('database manager allocates max=5 pool normally and max=2 only for temporar
     await migrating.closeDatabase();
 
     assert.deepEqual(poolCalls, [
-        { url: 'postgres://primary', max: 5 },
+        { url: 'postgres://primary', max: 3 },
+        { url: 'postgres://tuned', max: 5 },
         { url: 'postgres://old', max: 2 },
-        { url: 'postgres://new', max: 5 },
+        { url: 'postgres://new', max: 3 },
     ]);
 });
 
@@ -193,7 +208,18 @@ test('handleGiveawayParticipation coalesces burst display edits into leading + s
     });
 
     const deps = {
-        getPool: async () => ({}),
+        getPool: async () => ({
+            query: async () => ({
+                rows: [{
+                    message_id: 'burst-msg-1',
+                    prize: '景品',
+                    winner_count: 1,
+                    participants,
+                    status: 'RUNNING',
+                    end_time: new Date(Date.now() + 60_000),
+                }],
+            }),
+        }),
         toggleParticipant: async (_pool, _msgId, userId) => {
             participants = [...participants, userId];
             return { prize: '景品', joined: true, winner_count: 1, participants };

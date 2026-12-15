@@ -5,6 +5,12 @@ import { getDBPool, get } from '../../lib/settingsCache.js';
 import { parseDuration } from '../../lib/timeUtils.js';
 import { parseJstDateTime } from '../../lib/calendarScheduling.js';
 import { pickRandomWinners } from '../../lib/giveawayLifecycle.js';
+import {
+    buildRunningGiveawayEmbed,
+    isRunningGiveaway,
+    loadAuthoritativeGiveaway,
+    runExclusiveGiveawayMessageOp,
+} from '../../lib/giveawayMessageSync.js';
 import { hasGiveawayPermission } from '../../lib/permissionUtils.js';
 
 function appendChunkedFields(embed, fieldName, entries) {
@@ -299,17 +305,18 @@ export default {
                 return interaction.editReply('エラー: 指定されたIDの抽選が見つかりませんでした。');
             }
 
-            try {
-                const channel = await interaction.client.channels.fetch(giveaway.channel_id);
-                const message = await channel.messages.fetch(messageId);
-                await message.delete();
-            } catch (error) {
-                console.log(`Giveaway message ${messageId} could not be deleted (may already be gone):`, error.message);
-            }
-
             const deleteResult = await pool.query('DELETE FROM giveaways WHERE message_id = $1 AND guild_id = $2', [messageId, interaction.guildId]);
 
             if (deleteResult.rowCount > 0) {
+                await runExclusiveGiveawayMessageOp(interaction.client, messageId, async () => {
+                    try {
+                        const channel = await interaction.client.channels.fetch(giveaway.channel_id);
+                        const message = await channel.messages.fetch(messageId);
+                        await message.delete();
+                    } catch (error) {
+                        console.log(`Giveaway message ${messageId} could not be deleted (may already be gone):`, error.message);
+                    }
+                });
                 await interaction.editReply(`✅ 抽選「${giveaway.prize}」(ID: \`${messageId}\`) を完全に削除しました。`);
             } else {
                 await interaction.editReply('データベースからの削除中にエラーが発生しました。');
@@ -377,7 +384,9 @@ export default {
 
                 newEmbed.setFooter({ text: `メッセージID: ${newMessage.id}` });
                 await newMessage.edit({ embeds: [newEmbed], components: [activeRow] });
-                await oldMessage.edit({ content: '⚠️ **この抽選は不具合のため、新しいメッセージに移動しました。**', embeds: [], components: [] }).catch(() => {});
+                await runExclusiveGiveawayMessageOp(interaction.client, messageId, () => (
+                    oldMessage.edit({ content: '⚠️ **この抽選は不具合のため、新しいメッセージに移動しました。**', embeds: [], components: [] }).catch(() => {})
+                ));
 
                 await interaction.editReply('✅ 抽選を作り直しました！');
             } catch (error) {
@@ -445,24 +454,20 @@ export default {
             }
 
             try {
-                const channel = await interaction.guild.channels.fetch(updatedGiveaway.channel_id);
-                const message = await channel.messages.fetch(messageId);
-                const currentParticipantsCount = updatedGiveaway.participants ? updatedGiveaway.participants.length : 0;
-                const existingEmbed = message.embeds?.[0];
-                const hostValue = existingEmbed?.fields?.[2]?.value || `ボット(${interaction.client.user.username})`;
-
-                const updatedEmbed = (existingEmbed ? EmbedBuilder.from(existingEmbed) : new EmbedBuilder().setColor(0x5865F2))
-                    .setTitle(`🎉 景品: ${updatedGiveaway.prize}`)
-                    .setDescription(`下のボタンを押して参加しよう！\n**終了日時: <t:${Math.floor(new Date(updatedGiveaway.end_time).getTime() / 1000)}:F>**`)
-                    .setFields(
-                        { name: '当選者数', value: `${updatedGiveaway.winner_count}名`, inline: true },
-                        { name: '参加者', value: `${currentParticipantsCount}名`, inline: true },
-                        { name: '主催者', value: hostValue }
-                    )
-                    .setTimestamp(new Date(updatedGiveaway.end_time));
-
-                updatedEmbed.setFooter({ text: `メッセージID: ${message.id}` });
-                await message.edit({ embeds: [updatedEmbed] });
+                await runExclusiveGiveawayMessageOp(interaction.client, messageId, async () => {
+                    const current = await loadAuthoritativeGiveaway(pool, messageId);
+                    if (!isRunningGiveaway(current)) return;
+                    const channel = await interaction.guild.channels.fetch(current.channel_id);
+                    const message = await channel.messages.fetch(messageId);
+                    const existingEmbed = message.embeds?.[0];
+                    const updatedEmbed = buildRunningGiveawayEmbed(
+                        current,
+                        existingEmbed,
+                        `ボット(${interaction.client.user.username})`,
+                        { updateDetails: true },
+                    );
+                    await message.edit({ embeds: [updatedEmbed] });
+                });
                 await interaction.editReply(`✅ 抽選 (ID: \`${messageId}\`) の情報を更新しました。`);
             } catch (error) {
                 console.error('抽選メッセージの編集に失敗:', error);

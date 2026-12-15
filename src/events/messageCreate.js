@@ -3,16 +3,29 @@
 import { Events, MessageFlags } from 'discord.js';
 import { get } from '../lib/settingsCache.js';
 import { applyConfiguredAutoReactions } from '../lib/autoReactionService.js';
+import { hasCalendarDeliveryMarker } from '../lib/calendarDelivery.js';
 import {
     deleteVisibleCopies,
     enqueueStickyAnnouncementRefresh,
 } from '../lib/webAnnouncementService.js';
 
-async function handleAutoReaction(message) {
+export function isOwnCalendarDeliveryMessage(message) {
+    const botId = message?.client?.user?.id;
+    return Boolean(botId && message?.author?.id === botId && hasCalendarDeliveryMarker(message));
+}
+
+export async function handleAutoReaction(message, {
+    applyAutoReactions = applyConfiguredAutoReactions,
+    logger = console,
+} = {}) {
+    // Calendar deliveries own their own auto-reactions via deliverCalendarItem's
+    // onPosted hook (covering both initial delivery and crash recovery).
+    if (isOwnCalendarDeliveryMessage(message)) return { matched: false, reacted: 0, skipped: true };
     try {
-        await applyConfiguredAutoReactions(message);
+        return await applyAutoReactions(message);
     } catch (error) {
-        console.error('Error in handleAutoReaction:', error);
+        logger.error('Error in handleAutoReaction:', error);
+        return { matched: false, reacted: 0, error: true };
     }
 }
 

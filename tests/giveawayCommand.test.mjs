@@ -70,36 +70,30 @@ test('/giveaway edit succeeds on calendar-created giveaway embed without fields[
         id: '100000000000000001',
         messages: { fetch: async () => message },
     };
+    let currentRow = {
+        message_id: 'msg-cal-1',
+        guild_id: 'guild-1',
+        channel_id: channel.id,
+        prize: '旧景品',
+        winner_count: 1,
+        end_time: new Date(Date.now() + 3600_000),
+        participants: [],
+        status: 'RUNNING',
+    };
     const pool = {
         query: async (sql) => {
-            if (sql.startsWith('SELECT * FROM giveaways')) {
-                return {
-                    rows: [{
-                        message_id: 'msg-cal-1',
-                        guild_id: 'guild-1',
-                        channel_id: channel.id,
-                        prize: '旧景品',
-                        winner_count: 1,
-                        end_time: new Date(Date.now() + 3600_000),
-                        participants: [],
-                        status: 'RUNNING',
-                    }],
-                };
+            if (sql.startsWith('SELECT') && sql.includes('FROM giveaways')) {
+                return { rows: [{ ...currentRow }] };
             }
             if (sql.startsWith('UPDATE giveaways SET')) {
                 assert.match(sql, /AND guild_id = \$\d+ AND status = 'RUNNING'/);
-                return {
-                    rows: [{
-                        message_id: 'msg-cal-1',
-                        guild_id: 'guild-1',
-                        channel_id: channel.id,
-                        prize: '新景品',
-                        winner_count: 3,
-                        end_time: new Date(Date.now() + 3600_000),
-                        participants: ['u1'],
-                        status: 'RUNNING',
-                    }],
+                currentRow = {
+                    ...currentRow,
+                    prize: '新景品',
+                    winner_count: 3,
+                    participants: ['u1'],
                 };
+                return { rows: [{ ...currentRow }] };
             }
             throw new Error(`Unexpected SQL: ${sql}`);
         },

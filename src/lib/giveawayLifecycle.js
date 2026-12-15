@@ -10,6 +10,23 @@ export function pickRandomWinners(participants, winnerCount, { randomIntFn = ran
     return pool.slice(0, count);
 }
 
+const PERMANENT_DISCORD_ERROR_CODES = new Set([
+    10003, // Unknown Channel
+    10004, // Unknown Guild
+    50001, // Missing Access
+    50006, // Cannot send an empty message
+    50013, // Missing Permissions
+    50035, // Invalid Form Body
+]);
+
+export function giveawayResultNotificationKey(messageId) {
+    return `giveaway-result:${messageId}`;
+}
+
+export function isPermanentGiveawayDeliveryError(error) {
+    return PERMANENT_DISCORD_ERROR_CODES.has(Number(error?.code));
+}
+
 export async function claimFinishedGiveaway(pool, messageId) {
     const result = await pool.query(
         `UPDATE giveaways
@@ -21,6 +38,26 @@ export async function claimFinishedGiveaway(pool, messageId) {
         [messageId],
     );
     return result.rows[0] || null;
+}
+
+export async function persistClaimedGiveawayWinners(pool, messageId, winners) {
+    const result = await pool.query(
+        `UPDATE giveaways
+         SET winners = COALESCE(winners, $1)
+         WHERE message_id = $2 AND status = 'ENDING'
+         RETURNING winners`,
+        [winners, messageId],
+    );
+    return result.rows[0]?.winners ?? null;
+}
+
+export async function releaseClaimedGiveaway(pool, messageId) {
+    return pool.query(
+        `UPDATE giveaways
+         SET status = 'RUNNING'
+         WHERE message_id = $1 AND status = 'ENDING'`,
+        [messageId],
+    );
 }
 
 export async function completeClaimedGiveaway(pool, messageId, winners) {

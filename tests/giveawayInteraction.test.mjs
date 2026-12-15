@@ -18,7 +18,23 @@ function fixture() {
         async editReply(message) { calls.push(message); },
     };
     const dependencies = {
-        getPool: async () => { calls.push('pool'); return {}; },
+        getPool: async () => {
+            calls.push('pool');
+            return {
+                async query() {
+                    return {
+                        rows: [{
+                            message_id: 'message-1',
+                            prize: 'Prize',
+                            winner_count: 1,
+                            participants: ['user-1'],
+                            status: 'RUNNING',
+                            end_time: new Date(Date.now() + 60_000),
+                        }],
+                    };
+                },
+            };
+        },
         toggleParticipant: async () => {
             calls.push('toggle');
             return { joined: true, winner_count: 1, participants: ['user-1'] };
