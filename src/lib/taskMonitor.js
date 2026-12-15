@@ -104,21 +104,15 @@ async function checkCalendarEvents(client) {
         for (const monitor of monitors) {
             try {
                 const events = await listCalendarEvents(monitor.calendar_id);
-                if (!events.data.items) continue;
+                if (events.length === 0) continue;
 
                 const recorded = await loadRecordedNotifications(
                     pool,
-                    events.data.items.flatMap(event => [event.id, buildCalendarNotificationKey(monitor, event.id)]),
+                    events.flatMap(event => [event.id, buildCalendarNotificationKey(monitor, event.id)]),
                 );
-                for (const event of events.data.items) {
+                for (const event of events) {
                     const notificationKey = buildCalendarNotificationKey(monitor, event.id);
                     if (recorded.has(event.id) || recorded.has(notificationKey)) continue;
-
-                    const eventEndTime = new Date(event.end.dateTime || event.end.date);
-                    if (eventEndTime < now) {
-                        await recordNotification(pool, notificationKey);
-                        continue;
-                    }
 
                     const privateProperties = await resolveCalendarEventPrivateProperties(
                         calendar,
@@ -128,6 +122,12 @@ async function checkCalendarEvents(client) {
                     );
                     const route = resolveCalendarRoute(event, [monitor], privateProperties);
                     if (!route) continue;
+
+                    const eventEndTime = new Date(event.end.dateTime || event.end.date);
+                    if (eventEndTime < now) {
+                        await recordNotification(pool, notificationKey);
+                        continue;
+                    }
 
                     // The wider scan window exists only to recover batches
                     // already started before an interruption. New posts still

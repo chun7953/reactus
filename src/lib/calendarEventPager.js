@@ -52,20 +52,30 @@ async function prefetchRecurringMasterMetadata(calendar, calendarId, items) {
     }
 }
 
-export async function listAllCalendarEvents(calendar, params) {
+export async function listAllCalendarEvents(calendar, params, {
+    prefetchMetadata = true,
+    telemetry = null,
+} = {}) {
     const items = [];
     let pageToken = undefined;
     do {
-        const response = await calendar.events.list({
-            ...params,
-            maxResults: params.maxResults || 250,
-            ...(pageToken ? { pageToken } : {}),
-        }, { timeout: CALENDAR_LIST_TIMEOUT_MS });
+        telemetry?.recordGoogleCalendarMonitorListRequest();
+        let response;
+        try {
+            response = await calendar.events.list({
+                ...params,
+                maxResults: params.maxResults || 250,
+                ...(pageToken ? { pageToken } : {}),
+            }, { timeout: CALENDAR_LIST_TIMEOUT_MS });
+        } catch (error) {
+            telemetry?.recordGoogleCalendarMonitorListFailure(error);
+            throw error;
+        }
         items.push(...(response.data.items || []));
         pageToken = response.data.nextPageToken || undefined;
     } while (pageToken);
 
-    await prefetchRecurringMasterMetadata(calendar, params.calendarId, items);
+    if (prefetchMetadata) await prefetchRecurringMasterMetadata(calendar, params.calendarId, items);
     return items;
 }
 
