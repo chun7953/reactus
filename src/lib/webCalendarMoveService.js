@@ -3,8 +3,6 @@ import {
     updateWebSchedule,
 } from './webCalendarEditService.js';
 
-const DAY_MS = 24 * 60 * 60 * 1000;
-
 function parseDateKey(value) {
     const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})$/);
     if (!match) throw new Error('移動先の日付が正しくありません。');
@@ -112,4 +110,4 @@ export async function moveWebSchedule(guildId, request) {
     return updateWebSchedule(guildId, payload);
 }
 
-export { formatNaiveDateTime, parseDateKey, parseNaiveDateTime, DAY_MS };
+export { formatNaiveDateTime, parseDateKey, parseNaiveDateTime };
