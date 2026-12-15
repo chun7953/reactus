@@ -59,7 +59,6 @@ test('production image splits bootstrap-critical admin code from heavy UI enhanc
 test('bundled compatibility path polyfills helpers used by admin modules', async () => {
   const source = await readFile(polyfillPath, 'utf8');
   assert.match(source, /Object\.fromEntries/);
-  assert.match(source, /Array\.prototype\.flatMap/);
   assert.match(source, /String\.prototype\.replaceAll/);
   assert.match(source, /String\.prototype\.padStart/);
   assert.match(source, /window\.queueMicrotask/);

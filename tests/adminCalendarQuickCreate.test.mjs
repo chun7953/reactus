@@ -27,6 +27,8 @@ test('quick-create preserves the existing start time and giveaway duration', asy
 test('quick-create exits edit mode and provides a current-month shortcut', async () => {
     const source = await readFile(quickPath, 'utf8');
     assert.match(source, /cancelEdit\.click\(\)/);
-    assert.match(source, /monthToday/);
-    assert.match(source, /goToCurrentMonth/);
+    const month = await readFile(new URL('../public/common/admin-calendar-month-view.js', import.meta.url), 'utf8');
+    const shell = await readFile(new URL('../public/common/admin-calendar-shell.js', import.meta.url), 'utf8');
+    assert.match(shell, /id="monthToday"/);
+    assert.match(month, /goToCurrentMonth/);
 });
