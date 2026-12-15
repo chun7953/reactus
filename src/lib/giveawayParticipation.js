@@ -5,7 +5,7 @@ const TOGGLE_PARTICIPANT_SQL = `
             THEN array_remove(COALESCE(participants, '{}'::TEXT[]), $2)
         ELSE array_append(COALESCE(participants, '{}'::TEXT[]), $2)
     END
-    WHERE message_id = $1 AND status = 'RUNNING'
+    WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()
     RETURNING prize, participants, winner_count
 `;
 

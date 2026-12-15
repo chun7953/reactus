@@ -207,7 +207,7 @@ async function checkCalendarEvents(client) {
                                         slot: 'supplement',
                                         startTime: event.start.dateTime || event.start.date,
                                         buildPayload: marker => calendarPostPayload(marker, content || undefined, imageFile),
-                                        onPosted: posted => applyConfiguredAutoReactions(posted),
+                                        onReady: posted => applyConfiguredAutoReactions(posted),
                                     });
                                 }
                                 await recordNotification(pool, notificationKey);
@@ -238,7 +238,7 @@ async function checkCalendarEvents(client) {
                                 pool, channel, notificationKey, slot: 'post',
                                 startTime: event.start.dateTime || event.start.date,
                                 buildPayload: marker => calendarPostPayload(marker, message, imageFile),
-                                onPosted: posted => applyConfiguredAutoReactions(posted),
+                                onReady: posted => applyConfiguredAutoReactions(posted),
                             });
                             await recordNotification(pool, notificationKey);
                         } catch (sendError) {

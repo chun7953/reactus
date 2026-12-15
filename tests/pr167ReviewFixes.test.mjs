@@ -277,32 +277,66 @@ test('#2 invalidation during error fallback persisted read never resurrects stal
     assert.equal(cache.hasCachedKey('guild-2'), false);
 });
 
-test('#2 global invalidation bypasses pre-invalidation persisted snapshots until refreshed', async () => {
+test('#2 global invalidation prevents refreshing one window from re-enabling stale persisted snapshots for another window', async () => {
     const nowMs = Date.UTC(2026, 8, 10, 0, 0, 0);
-    const staleEvent = { id: 'stale-global', start: '2026-09-12T10:00:00Z', end: '2026-09-12T11:00:00Z' };
-    const freshEvent = { id: 'fresh-global', start: '2026-09-12T10:00:00Z', end: '2026-09-12T11:00:00Z' };
+    const stale90 = { id: 'stale-90', start: '2026-09-12T10:00:00Z', end: '2026-09-12T11:00:00Z' };
+    const stale180 = { id: 'stale-180', start: '2026-12-20T10:00:00Z', end: '2026-12-20T11:00:00Z' };
+    const fresh90 = { id: 'fresh-90', start: '2026-09-12T10:00:00Z', end: '2026-09-12T11:00:00Z' };
+    const fresh180 = { id: 'fresh-180', start: '2026-12-20T10:00:00Z', end: '2026-12-20T11:00:00Z' };
+
+    const persistedStore = new Map([
+        ['guild-3:90:45', { loadedAt: nowMs - 1000, events: [stale90] }],
+        ['guild-3:180:0', { loadedAt: nowMs - 1000, events: [stale180] }],
+    ]);
+    const deleteGate = deferred();
+    const deleteStarted = deferred();
     let readSnapshotCalls = 0;
 
     const cache = createWebScheduleCacheController({
         now: () => nowMs,
         logger: silentLogger,
-        readSnapshot: async () => {
+        readSnapshot: async (guildId, days, pastDays) => {
             readSnapshotCalls += 1;
-            return { loadedAt: nowMs - 1000, events: [staleEvent] };
+            return persistedStore.get(`${guildId}:${days}:${pastDays}`) || null;
         },
-        listCore: async () => [freshEvent],
-        writeSnapshot: async () => {},
-        deleteSnapshots: async () => {},
+        writeSnapshot: async (guildId, days, pastDays, events) => {
+            persistedStore.set(`${guildId}:${days}:${pastDays}`, { loadedAt: nowMs, events });
+        },
+        deleteSnapshots: async (guildId) => {
+            deleteStarted.resolve();
+            await deleteGate.promise;
+            if (!guildId) {
+                persistedStore.clear();
+            } else {
+                for (const key of persistedStore.keys()) {
+                    if (key.startsWith(`${guildId}:`)) persistedStore.delete(key);
+                }
+            }
+        },
+        listCore: async (_guildId, days) => (days > 90 ? [fresh180] : [fresh90]),
     });
 
     cache.invalidateWebScheduleCache();
-    const events = await cache.listWebSchedules('guild-3', 30, 0);
+    await deleteStarted.promise;
+
+    // Refresh window A (90/45) while global persisted delete is still running.
+    const eventsA = await cache.listWebSchedules('guild-3', 30, 0);
+    assert.deepEqual(eventsA.map(e => e.id), ['fresh-90']);
+
+    // Request window B (180/0): must NOT read stale180 even though window A refreshed!
+    const eventsB = await cache.listWebSchedules('guild-3', 180, 0);
+    assert.deepEqual(eventsB.map(e => e.id), ['fresh-180']);
     assert.equal(readSnapshotCalls, 0);
-    assert.deepEqual(events.map(e => e.id), ['fresh-global']);
+
+    // Complete global delete and verify subsequent writes persisted only fresh windows.
+    deleteGate.resolve();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(persistedStore.has('guild-3:180:0'), true);
+    assert.deepEqual(persistedStore.get('guild-3:180:0').events.map(e => e.id), ['fresh-180']);
 });
 
 // ============================================================================
-// #3. Auto-reaction single ownership (no duplicate trigger between messageCreate and calendarDelivery)
+// #3. Auto-reaction single ownership & crash recovery before POSTED
 // ============================================================================
 
 test('#3 messageCreate skips self-authored calendar delivery messages while still reacting to normal and non-calendar messages', async () => {
@@ -356,6 +390,108 @@ test('#3 messageCreate skips self-authored calendar delivery messages while stil
     await handleAutoReaction(otherBotMsg, { applyAutoReactions, logger: silentLogger });
 
     assert.deepEqual(reactedMessages, ['user-msg-1', 'other-bot-msg-1']);
+});
+
+test('#3 calendar auto-reactions run via onReady before POSTED so crash before reactions recovers without reposting', async () => {
+    const claims = new Map();
+    let clockNow = Date.now();
+    const sent = [];
+    const reacted = [];
+
+    const pool = {
+        async query(sql, params) {
+            if (sql.includes('INSERT INTO calendar_giveaway_posts')) {
+                if (claims.has(params[0])) return { rows: [], rowCount: 0 };
+                claims.set(params[0], { status: 'CLAIMED', claim_token: params[3], claimed_at: clockNow, message_id: null });
+                return { rows: [{ claim_token: params[3] }], rowCount: 1 };
+            }
+            if (sql.includes('UPDATE calendar_giveaway_posts') && sql.includes('SET claimed_at')) {
+                const claim = claims.get(params[0]);
+                if (!claim || claim.status !== 'CLAIMED' || clockNow - claim.claimed_at < 300_000) {
+                    return { rows: [], rowCount: 0 };
+                }
+                claim.claimed_at = clockNow;
+                claim.claim_token = params[3];
+                return { rows: [{ claim_token: params[3] }], rowCount: 1 };
+            }
+            if (sql.includes('SELECT status, message_id FROM calendar_giveaway_posts')) {
+                const claim = claims.get(params[0]);
+                return { rows: claim ? [claim] : [], rowCount: claim ? 1 : 0 };
+            }
+            if (sql.includes("SET status = 'POSTED'")) {
+                const claim = claims.get(params[0]);
+                if (!claim || claim.status !== 'CLAIMED' || claim.claim_token !== params[2]) {
+                    return { rows: [], rowCount: 0 };
+                }
+                claim.status = 'POSTED';
+                claim.message_id = params[1];
+                return { rows: [{ message_id: params[1] }], rowCount: 1 };
+            }
+            throw new Error(`Unexpected SQL: ${sql}`);
+        },
+    };
+
+    const channel = {
+        id: 'ch-1',
+        guildId: 'guild-1',
+        client: { user: { id: 'bot-1' } },
+        async send(payload) {
+            const msg = {
+                id: String(200000000000000000n + BigInt(sent.length + 1)),
+                author: { id: 'bot-1' },
+                guild: { id: 'guild-1', emojis: { cache: new Map() } },
+                channel: { id: 'ch-1' },
+                createdTimestamp: clockNow,
+                content: payload.content,
+                embeds: payload.embeds,
+                reactions: { cache: { some: () => false } },
+                async react(emoji) { reacted.push(emoji); },
+                async edit(updated) { msg.embeds = updated.embeds; return msg; },
+            };
+            sent.push(msg);
+            return msg;
+        },
+        messages: {
+            async fetch() {
+                return new Map(sent.map(m => [m.id, m]));
+            },
+        },
+    };
+
+    let failReactionStep = true;
+    const deliveryArgs = {
+        pool,
+        channel,
+        notificationKey: 'calendar:guild-1:ch-1:ev-react-recovery',
+        slot: 'post',
+        startTime: new Date(clockNow),
+        buildPayload: marker => calendarPostPayload(marker, '**お知らせ** 本文', null),
+        onReady: async message => {
+            assert.equal([...claims.values()][0].status, 'CLAIMED');
+            if (failReactionStep) {
+                failReactionStep = false;
+                throw new Error('process interrupted before auto-reactions');
+            }
+            await message.react('✅');
+        },
+        logger: silentLogger,
+    };
+
+    // Run 1: Message sent, interrupted before auto-reactions complete -> claim remains CLAIMED.
+    await assert.rejects(deliverCalendarItem(deliveryArgs), /interrupted before auto-reactions/);
+    assert.equal(sent.length, 1);
+    assert.equal(reacted.length, 0);
+    assert.equal([...claims.values()][0].status, 'CLAIMED');
+    assert.equal(sent[0].embeds.length, 1, 'recovery marker must remain until POSTED');
+
+    // Run 2 (recovery): Finds existing message, applies auto-reaction, commits POSTED, removes marker.
+    clockNow += 301_000;
+    const recovered = await deliverCalendarItem(deliveryArgs);
+    assert.equal(recovered.recovered, true);
+    assert.equal(sent.length, 1, 'must not send duplicate message on recovery');
+    assert.deepEqual(reacted, ['✅']);
+    assert.equal([...claims.values()][0].status, 'POSTED');
+    assert.deepEqual(sent[0].embeds, []);
 });
 
 // ============================================================================

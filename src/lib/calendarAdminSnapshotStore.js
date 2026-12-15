@@ -27,7 +27,11 @@ export async function writeCalendarAdminSnapshot(guildId, forwardDays, pastDays,
     );
 }
 
-export async function deleteCalendarAdminSnapshots(guildId) {
+export async function deleteCalendarAdminSnapshots(guildId = null) {
     const pool = await getDBPool();
+    if (!guildId) {
+        await pool.query('DELETE FROM web_calendar_snapshots');
+        return;
+    }
     await pool.query('DELETE FROM web_calendar_snapshots WHERE guild_id = $1', [String(guildId)]);
 }

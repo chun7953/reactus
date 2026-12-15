@@ -22,6 +22,7 @@ test('toggleGiveawayParticipant atomically joins a running giveaway', async () =
     assert.match(calls[0].sql, /array_append/);
     assert.match(calls[0].sql, /array_remove/);
     assert.match(calls[0].sql, /status = 'RUNNING'/);
+    assert.match(calls[0].sql, /end_time > NOW\(\)/);
     assert.equal(result.joined, true);
     assert.deepEqual(result.participants, ['existing-user', 'new-user']);
 });
