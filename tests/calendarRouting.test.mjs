@@ -55,3 +55,41 @@ test('unmanaged calendar entries are ignored', () => {
   const event = { summary: '個人的な予定', description: '' };
   assert.equal(resolveCalendarRoute(event, [normal, giveaway], {}), null);
 });
+
+test('falls back to reactusTriggerKeyword on multi-monitor channels after monitor IDs are reassigned by /restore', () => {
+  const originalPost = { id: 1, channel_id: '100', calendar_id: 'calendar@example.com', trigger_keyword: 'ご連絡' };
+  const originalUrgent = { id: 2, channel_id: '100', calendar_id: 'calendar@example.com', trigger_keyword: '緊急連絡' };
+  const originalGiveaway = { id: 3, channel_id: '100', calendar_id: 'calendar@example.com', trigger_keyword: 'ラキショ' };
+
+  const postProps = buildCalendarRoutingProperties(originalPost, 'post');
+  const urgentProps = buildCalendarRoutingProperties(originalUrgent, 'post');
+  const giveawayProps = buildCalendarRoutingProperties(originalGiveaway, 'giveaway');
+
+  // After /restore, database serial IDs are reassigned on the same channel.
+  const restoredMonitors = [
+    { ...originalPost, id: 101 },
+    { ...originalUrgent, id: 102 },
+    { ...originalGiveaway, id: 103 },
+  ];
+
+  const event = { summary: 'クリーンタイトル', description: '' };
+  assert.equal(resolveCalendarRoute(event, restoredMonitors, postProps)?.monitor.id, 101);
+  assert.equal(resolveCalendarRoute(event, restoredMonitors, urgentProps)?.monitor.id, 102);
+  assert.equal(resolveCalendarRoute(event, restoredMonitors, giveawayProps)?.monitor.id, 103);
+});
+
+test('falls back to reactusType on a post+giveaway channel when reactusTriggerKeyword is absent', () => {
+  const restoredMonitors = [
+    { id: 201, channel_id: '100', calendar_id: 'calendar@example.com', trigger_keyword: 'ご連絡' },
+    { id: 202, channel_id: '100', calendar_id: 'calendar@example.com', trigger_keyword: 'ラキショ' },
+  ];
+  const event = { summary: '抽選イベント', description: '【景品/1】' };
+  const route = resolveCalendarRoute(event, restoredMonitors, {
+    reactusManaged: '1',
+    reactusMonitorId: '999',
+    reactusChannelId: '100',
+    reactusType: 'giveaway',
+  });
+  assert.equal(route?.monitor.id, 202);
+  assert.equal(route?.type, 'giveaway');
+});

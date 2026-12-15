@@ -1,7 +1,21 @@
-export function createAsyncCache({ ttlMs = 60_000, now = () => Date.now() } = {}) {
+export function createAsyncCache({ ttlMs = 60_000, maxEntries = 1000, now = () => Date.now() } = {}) {
     if (!Number.isFinite(ttlMs) || ttlMs < 0) throw new Error('ttlMs must be a non-negative number');
+    if (!Number.isFinite(maxEntries) || maxEntries < 1) throw new Error('maxEntries must be a positive number');
 
     const entries = new Map();
+
+    function enforceLimit(currentTime) {
+        if (entries.size <= maxEntries) return;
+        for (const [k, entry] of entries.entries()) {
+            if (!entry.promise && (!entry.hasValue || entry.expiresAt <= currentTime)) {
+                entries.delete(k);
+            }
+        }
+        for (const [k, entry] of entries.entries()) {
+            if (entries.size <= maxEntries) break;
+            if (!entry.promise) entries.delete(k);
+        }
+    }
 
     async function get(key, loader) {
         const currentTime = now();
@@ -16,13 +30,16 @@ export function createAsyncCache({ ttlMs = 60_000, now = () => Date.now() } = {}
             .then(loader)
             .then((value) => {
                 if (entries.get(key)?.loadToken === loadToken) {
+                    const completedAt = now();
+                    entries.delete(key);
                     entries.set(key, {
                         hasValue: true,
                         value,
-                        expiresAt: now() + ttlMs,
+                        expiresAt: completedAt + ttlMs,
                         promise: null,
                         loadToken: null,
                     });
+                    enforceLimit(completedAt);
                 }
                 return value;
             })
@@ -38,6 +55,7 @@ export function createAsyncCache({ ttlMs = 60_000, now = () => Date.now() } = {}
             promise,
             loadToken,
         });
+        enforceLimit(currentTime);
         return promise;
     }
 

@@ -76,24 +76,40 @@ test('updates mention and image metadata without losing unrelated private proper
     });
     assert.deepEqual(result, {
         reactusMentionMode: 'default',
+        reactusMentionRoleId: null,
+        reactusMentionTargets: null,
         reactusAssetId: 'new',
         keepMe: 'yes',
     });
 });
 
-test('can explicitly remove mention and image metadata without null map values', () => {
-    const result = buildPrivatePropertiesPatch({
+test('emits explicit null values to delete mention and image metadata in events.patch, and strips nulls for events.insert', () => {
+    const patchResult = buildPrivatePropertiesPatch({
         reactusMentionMode: 'role',
         reactusMentionRoleId: '111',
+        reactusMentionTargets: 'r:222',
         reactusAssetId: 'old',
     }, {
         mention: false,
         assetMode: 'remove',
     });
-    assert.equal(result.reactusMentionMode, 'none');
-    assert.equal('reactusMentionRoleId' in result, false);
-    assert.equal('reactusAssetId' in result, false);
-    assert.equal(Object.values(result).every(value => typeof value === 'string'), true);
+    assert.equal(patchResult.reactusMentionMode, 'none');
+    assert.equal(patchResult.reactusMentionRoleId, null);
+    assert.equal(patchResult.reactusMentionTargets, null);
+    assert.equal(patchResult.reactusAssetId, null);
+
+    const insertResult = buildPrivatePropertiesPatch({
+        reactusMentionMode: 'role',
+        reactusMentionRoleId: '111',
+        reactusMentionTargets: 'r:222',
+        reactusAssetId: 'old',
+    }, {
+        mention: false,
+        assetMode: 'remove',
+        forInsert: true,
+    });
+    assert.deepEqual(insertResult, { reactusMentionMode: 'none' });
+    assert.equal(Object.values(insertResult).every(value => typeof value === 'string'), true);
 });
 
 test('detects whether recurrence options were actually supplied', () => {

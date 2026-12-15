@@ -20,6 +20,6 @@ test('admin enhancements share one initial cached bootstrap request', async ({ p
   await expect(page.locator('#calendarSettingsPanel')).toBeVisible();
   await page.waitForLoadState('networkidle');
 
-  expect(cachedBootstrapRequests).toBe(2);
+  expect(cachedBootstrapRequests).toBe(1);
   expect(hydratedBootstrapRequests).toBe(1);
 });

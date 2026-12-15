@@ -3,6 +3,11 @@
 import { SlashCommandBuilder, PermissionsBitField, MessageFlags } from 'discord.js';
 import { triggerAutoBackup } from '../../lib/autoBackup.js';
 import { saveWebAnnouncement } from '../../lib/webAnnouncementService.js';
+import {
+    assertMemberCanUseMentions,
+    requireMemberManageChannel,
+    resolveInteractionMember,
+} from '../../lib/permissionUtils.js';
 
 export default {
     data: new SlashCommandBuilder()
@@ -18,9 +23,14 @@ export default {
         const { guildId, guild, channelId, options } = interaction;
 
         try {
+            const member = await resolveInteractionMember(interaction);
+            const channel = await requireMemberManageChannel({ guild, member, channel: interaction.channel, channelId });
+            const message = options.getString('message');
+            assertMemberCanUseMentions({ guild, member, channel, text: message });
+
             const result = await saveWebAnnouncement(guildId, {
                 channelId,
-                message: options.getString('message'),
+                message,
             }, guild);
             const backupSuccess = await triggerAutoBackup(guildId);
             const backupMessage = backupSuccess

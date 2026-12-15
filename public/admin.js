@@ -1,9 +1,11 @@
 import { loadMentionConfig, mentionPayload, syncMentionRoleOptions } from './common/admin-mentions.js';
 import { showAdminNotice } from './common/admin-notice.js';
+import { chooseDeleteScope } from './common/admin-delete-dialog.js';
 
 const state = {
   bootstrap: null,
   image: null,
+  imagePreviewUrl: null,
   events: [],
   edit: null,
 };
@@ -21,6 +23,23 @@ const $$ = (selector) => [...document.querySelectorAll(selector)];
 
 function showNotice(message, error = false) {
   showAdminNotice(message, { error });
+}
+
+function revokeImagePreviewUrl() {
+  if (!state.imagePreviewUrl) return;
+  try { URL.revokeObjectURL(state.imagePreviewUrl); } catch {}
+  state.imagePreviewUrl = null;
+}
+
+function emitSchedulesMutated(action) {
+  document.dispatchEvent(new CustomEvent('reactus:schedules-mutated', {
+    detail: { action, source: 'admin-core' },
+  }));
+}
+
+function publishSharedBootstrap(data) {
+  state.bootstrap = data;
+  window.__reactusAdminBootstrap = data;
 }
 
 async function api(path, options = {}) {
@@ -182,6 +201,8 @@ async function refreshMonitorOptions({ force = false, preferredMonitorId = null,
       destinationState.monitors = Array.isArray(result.monitors) ? result.monitors : [];
       destinationState.loadedAt = Date.now();
       state.bootstrap.monitors = destinationState.monitors;
+      if (Array.isArray(result.channels)) state.bootstrap.channels = result.channels;
+      window.__reactusAdminBootstrap = state.bootstrap;
       updateMonitorOptions(preferredMonitorId);
       return destinationState.monitors;
     })
@@ -662,20 +683,21 @@ async function loadEvents({ forceRefresh = false } = {}) {
 }
 
 async function deleteEvent(event) {
-  let scope = 'instance';
-  if (event.recurringEventId) {
-    const series = window.confirm('繰り返し予定です。\nOK: 繰り返し全体を削除\nキャンセル: この回だけ削除');
-    scope = series ? 'series' : 'instance';
-  } else if (!window.confirm(`「${event.summary}」を削除しますか？`)) {
-    return;
-  }
+  const scope = await chooseDeleteScope(event);
+  if (!scope) return;
   try {
     await api('/api/admin/delete', {
       method: 'POST',
       body: JSON.stringify({ calendarId: event.calendarId, eventId: event.id, scope }),
     });
     if (state.edit?.sourceEvent?.id === event.id) resetCreateMode();
-    showNotice(scope === 'series' ? '繰り返し予定を削除しました。' : '予定を削除しました。');
+    const message = scope === 'series'
+      ? '繰り返し予定を削除しました。'
+      : scope === 'future'
+        ? 'これ以降の予定を削除しました。'
+        : '予定を削除しました。';
+    showNotice(message);
+    emitSchedulesMutated('delete');
     await loadEvents();
   } catch (error) {
     showNotice(error.message, true);
@@ -687,7 +709,7 @@ async function initialize() {
     showNotice('ログインリンクの有効期限が切れています。Discordで `/reactus` から開き直してください。', true);
   }
   try {
-    state.bootstrap = await api('/api/admin/bootstrap');
+    publishSharedBootstrap(await api('/api/admin/bootstrap'));
   } catch (error) {
     if (error.status === 401) {
       $('#loginRequired').classList.remove('hidden');
@@ -709,6 +731,21 @@ async function initialize() {
   void refreshMonitorOptions({ silent: true });
   await loadEvents();
 }
+
+document.addEventListener('reactus:bootstrap-updated', event => {
+  const next = event.detail;
+  if (!next || typeof next !== 'object') return;
+  state.bootstrap = next;
+  destinationState.monitors = Array.isArray(next.monitors) ? next.monitors : [];
+  destinationState.loadedAt = Date.now();
+  populateRoles();
+  updateMonitorOptions($('#monitor')?.value || destinationState.preferredMonitorId);
+});
+
+document.addEventListener('reactus:schedules-mutated', event => {
+  if (event.detail?.source === 'admin-core') return;
+  void loadEvents();
+});
 
 $$('.segment').forEach(button => button.addEventListener('click', () => {
   if (state.edit) return;
@@ -741,11 +778,14 @@ $('#image').addEventListener('change', async (event) => {
     $('#imageName').textContent = file ? `${file.name} (${Math.round(file.size / 1024)}KB)` : 'なし';
     $('#clearImage').classList.toggle('hidden', !file && !(state.edit?.originalHasImage));
     $('#clearImage').textContent = file ? '外す' : (state.edit?.originalHasImage ? '既存画像を削除' : '外す');
+    revokeImagePreviewUrl();
     if (file) {
-      $('#imagePreview').src = URL.createObjectURL(file);
+      state.imagePreviewUrl = URL.createObjectURL(file);
+      $('#imagePreview').src = state.imagePreviewUrl;
       $('#imagePreview').classList.remove('hidden');
     } else {
       $('#imagePreview').classList.add('hidden');
+      $('#imagePreview').removeAttribute('src');
     }
   } catch (error) {
     event.target.value = '';
@@ -758,6 +798,7 @@ $('#image').addEventListener('change', async (event) => {
 $('#clearImage').addEventListener('click', () => {
   $('#image').value = '';
   state.image = null;
+  revokeImagePreviewUrl();
   $('#imagePreview').classList.add('hidden');
   $('#imagePreview').removeAttribute('src');
 
@@ -793,12 +834,14 @@ $('#scheduleForm').addEventListener('submit', async (event) => {
       });
       showNotice(`「${result.event.summary}」の変更を保存しました。`);
       resetCreateMode();
+      emitSchedulesMutated('update');
     } else {
       const result = await api('/api/admin/schedules', {
         method: 'POST',
         body: JSON.stringify(schedulePayload()),
       });
       showNotice(`「${result.event.summary}」をGoogleカレンダーへ登録しました。`);
+      emitSchedulesMutated('create');
     }
     await loadEvents();
   } catch (error) {

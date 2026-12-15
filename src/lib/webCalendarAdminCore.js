@@ -1,11 +1,5 @@
-import { google } from 'googleapis';
-import { initializeSheetsAPI } from './sheetsAPI.js';
 import { get } from './settingsCache.js';
-import {
-    buildRecurrence,
-    formatJstDateTime,
-    parseJstDateTime,
-} from './calendarScheduling.js';
+import { formatJstDateTime } from './calendarScheduling.js';
 import {
     bindCalendarPostImageOwner,
     deleteCalendarPostImage,
@@ -14,75 +8,32 @@ import {
 import { listAllCalendarEvents } from './calendarEventPager.js';
 import { recurrenceBeforeTarget, recurringTargetStart } from './calendarSeriesSplit.js';
 import { resolveCalendarEventPrivateProperties } from './calendarEventMetadata.js';
+import { mentionPrivateProperties } from './calendarMentions.js';
 import {
     buildCalendarRoutingProperties,
     calendarDisplaySummary,
+    cleanCalendarTrigger,
     resolveCalendarRoute,
 } from './calendarRouting.js';
+import {
+    calendarPermissionHelp,
+    createGoogleCalendarClient,
+    decodeWebImage,
+    normalizeWebPrizes,
+    normalizeWebRecurrence,
+    parseRequiredWebDateTime,
+} from './webCalendarShared.js';
 
 function cleanKeyword(value) {
-    return String(value || '').replace(/[【】]/g, '').trim();
-}
-
-async function calendarClient() {
-    const { auth } = await initializeSheetsAPI();
-    return { calendar: google.calendar({ version: 'v3', auth }), auth };
+    return cleanCalendarTrigger(value);
 }
 
 function permissionHelp(auth, calendarId) {
-    const email = auth?.email ? ` サービスアカウント: ${auth.email}` : '';
-    return `カレンダー ${calendarId} に予定を書き込めません。GoogleカレンダーでReactusのサービスアカウントに「予定の変更」権限を付けてください。${email}`;
+    return calendarPermissionHelp(auth, calendarId, '予定を書き込めません');
 }
 
-function parseRequiredDateTime(value, label) {
-    const result = parseJstDateTime(String(value || '').replace('T', ' '));
-    if (!result) throw new Error(`${label}を正しく入力してください。`);
-    return result;
-}
-
-function normalizeRecurrence(input, start) {
-    const recurrence = input || {};
-    return buildRecurrence({
-        unit: recurrence.unit || 'once',
-        interval: Number(recurrence.interval || 1),
-        weekdays: Array.isArray(recurrence.weekdays) ? recurrence.weekdays.join(',') : recurrence.weekdays,
-        monthlyDay: recurrence.monthlyDay === '' || recurrence.monthlyDay === undefined || recurrence.monthlyDay === null
-            ? null : Number(recurrence.monthlyDay),
-        monthlyWeek: recurrence.monthlyWeek || null,
-        monthlyWeekday: recurrence.monthlyWeekday || null,
-        until: recurrence.until || null,
-        count: recurrence.count === '' || recurrence.count === undefined || recurrence.count === null
-            ? null : Number(recurrence.count),
-        start,
-    });
-}
-
-function normalizeMention(payload) {
-    const mode = payload?.mode || 'default';
-    if (!['default', 'none', 'role'].includes(mode)) throw new Error('メンション設定が正しくありません。');
-    const properties = { reactusMentionMode: mode };
-    if (mode === 'role') {
-        const roleId = String(payload?.roleId || '').trim();
-        if (!/^\d+$/.test(roleId)) throw new Error('メンションするロールを選択してください。');
-        properties.reactusMentionRoleId = roleId;
-    }
-    return properties;
-}
-
-function decodeImage(image) {
-    if (!image) return null;
-    if (!String(image.contentType || '').startsWith('image/')) throw new Error('画像ファイルを指定してください。');
-    const data = Buffer.from(String(image.base64 || ''), 'base64');
-    if (data.length === 0) throw new Error('画像データを読み込めませんでした。');
-    return {
-        filename: String(image.filename || 'image').slice(0, 255),
-        contentType: String(image.contentType),
-        data,
-    };
-}
-
-async function findMonitor(guildId, monitorId, type) {
-    const monitors = await get.monitorsByGuild(guildId);
+async function findMonitor(guildId, monitorId, type, getMonitors = get.monitorsByGuild) {
+    const monitors = await getMonitors(guildId);
     const monitor = monitors.find(candidate => String(candidate.id) === String(monitorId));
     if (!monitor) throw new Error('投稿先のカレンダー設定が見つかりません。');
     const keyword = cleanKeyword(monitor.trigger_keyword);
@@ -110,24 +61,30 @@ async function insertEvent({ calendar, auth, monitor, requestBody }) {
     }
 }
 
-export async function createWebSchedule(guildId, payload) {
+export async function createWebSchedule(guildId, payload, deps = {}) {
+    const getMonitors = deps.getMonitors || get.monitorsByGuild;
+    const getCalendarClient = deps.getCalendarClient || createGoogleCalendarClient;
     const type = payload?.type;
     if (!['post', 'giveaway'].includes(type)) throw new Error('予定の種類が正しくありません。');
-    const monitor = await findMonitor(guildId, payload.monitorId, type);
-    const start = parseRequiredDateTime(payload.startTime, type === 'giveaway' ? '抽選開始日時' : '投稿日時');
-    const recurrence = normalizeRecurrence(payload.recurrence, start);
-    const mentionProperties = normalizeMention(payload.mention);
-    const image = decodeImage(payload.image);
+    const monitor = await findMonitor(guildId, payload.monitorId, type, getMonitors);
+    const start = parseRequiredWebDateTime(payload.startTime, type === 'giveaway' ? '抽選開始日時' : '投稿日時');
+    const recurrence = normalizeWebRecurrence(payload.recurrence, start);
+    const mentionProperties = mentionPrivateProperties(payload.mention || {});
+    const image = decodeWebImage(payload.image);
     let assetId = null;
 
     try {
-        if (image) assetId = await storeCalendarPostImageBuffer(guildId, image);
+        if (image) {
+            assetId = deps.storeImage
+                ? await deps.storeImage(guildId, image)
+                : await storeCalendarPostImageBuffer(guildId, image);
+        }
         const privateProperties = {
             ...mentionProperties,
             ...buildCalendarRoutingProperties(monitor, type),
             ...(assetId ? { reactusAssetId: assetId } : {}),
         };
-        const { calendar, auth } = await calendarClient();
+        const { calendar, auth } = await getCalendarClient();
 
         if (type === 'post') {
             const title = String(payload.title || '').trim();
@@ -151,28 +108,24 @@ export async function createWebSchedule(guildId, payload) {
                 },
             });
             if (assetId) {
-                await bindCalendarPostImageOwner(assetId, guildId, {
-                    calendarId: monitor.calendar_id,
-                    eventId: event.id,
-                });
+                if (deps.bindImage) {
+                    await deps.bindImage(assetId, guildId, {
+                        calendarId: monitor.calendar_id,
+                        eventId: event.id,
+                    });
+                } else {
+                    await bindCalendarPostImageOwner(assetId, guildId, {
+                        calendarId: monitor.calendar_id,
+                        eventId: event.id,
+                    });
+                }
             }
             return event;
         }
 
-        const end = parseRequiredDateTime(payload.endTime, '抽選終了日時');
+        const end = parseRequiredWebDateTime(payload.endTime, '抽選終了日時');
         if (end <= start) throw new Error('抽選終了日時は開始日時より後にしてください。');
-        const rawPrizes = Array.isArray(payload.prizes) ? payload.prizes : [];
-        if (rawPrizes.length < 1) throw new Error('景品を1つ以上追加してください。');
-        if (rawPrizes.length > 50) throw new Error('1つの予定に登録できる景品は50件までです。');
-        const prizes = rawPrizes.map((entry, index) => {
-            const prize = String(entry?.name || '').trim();
-            const winners = Number(entry?.winners);
-            if (!prize) throw new Error(`景品${index + 1}の名前を入力してください。`);
-            if (!Number.isInteger(winners) || winners < 1 || winners > 100) {
-                throw new Error(`景品${index + 1}の当選人数は1〜100人で指定してください。`);
-            }
-            return { prize, winners };
-        });
+        const prizes = normalizeWebPrizes(payload.prizes);
         const prizeLines = prizes.map(({ prize, winners }) => `【${prize}/${winners}】`);
         const description = [prizeLines.join('\n'), String(payload.message || '').trim()].filter(Boolean).join('\n');
         const event = await insertEvent({
@@ -189,14 +142,25 @@ export async function createWebSchedule(guildId, payload) {
             },
         });
         if (assetId) {
-            await bindCalendarPostImageOwner(assetId, guildId, {
-                calendarId: monitor.calendar_id,
-                eventId: event.id,
-            });
+            if (deps.bindImage) {
+                await deps.bindImage(assetId, guildId, {
+                    calendarId: monitor.calendar_id,
+                    eventId: event.id,
+                });
+            } else {
+                await bindCalendarPostImageOwner(assetId, guildId, {
+                    calendarId: monitor.calendar_id,
+                    eventId: event.id,
+                });
+            }
         }
         return event;
     } catch (error) {
-        if (assetId) await deleteCalendarPostImage(assetId, guildId).catch(() => {});
+        if (assetId) {
+            await (deps.deleteImage
+                ? deps.deleteImage(assetId, guildId)
+                : deleteCalendarPostImage(assetId, guildId)).catch(() => {});
+        }
         throw error;
     }
 }
@@ -212,7 +176,7 @@ export async function listWebSchedules(guildId, days = 90, pastDays = 0) {
     }
     if (byCalendar.size === 0) return [];
 
-    const { calendar } = await calendarClient();
+    const { calendar } = await createGoogleCalendarClient();
     const now = new Date();
     const timeMin = new Date(now.getTime() - safePastDays * 24 * 60 * 60 * 1000);
     const timeMax = new Date(now.getTime() + safeDays * 24 * 60 * 60 * 1000);
@@ -271,7 +235,7 @@ export async function deleteWebSchedule(guildId, { calendarId, eventId, scope = 
     const monitors = await get.monitorsByGuild(guildId);
     const calendarMonitors = monitors.filter(monitor => monitor.calendar_id === calendarId);
     if (calendarMonitors.length === 0) throw new Error('このカレンダーを操作する権限がありません。');
-    const { calendar, auth } = await calendarClient();
+    const { calendar, auth } = await createGoogleCalendarClient();
     try {
         const response = await calendar.events.get({ calendarId, eventId });
         const event = response.data;

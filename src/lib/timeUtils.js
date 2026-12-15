@@ -4,22 +4,31 @@
  * @returns {number|null} 変換されたミリ秒、または無効な場合はnull
  */
 export function parseDuration(durationStr) {
-    const regex = /(\d+)\s*(m|h|d)/i;
-    const match = durationStr.match(regex);
+    if (typeof durationStr !== 'string') return null;
+    const match = durationStr.match(/^\s*(\d+)\s*(m|h|d)\s*$/i);
 
     if (!match) return null;
 
-    const value = parseInt(match[1], 10);
+    const value = Number.parseInt(match[1], 10);
+    if (!Number.isSafeInteger(value) || value <= 0) return null;
     const unit = match[2].toLowerCase();
 
+    let multiplier;
     switch (unit) {
         case 'm':
-            return value * 60 * 1000; // 分
+            multiplier = 60 * 1000; // 分
+            break;
         case 'h':
-            return value * 60 * 60 * 1000; // 時間
+            multiplier = 60 * 60 * 1000; // 時間
+            break;
         case 'd':
-            return value * 24 * 60 * 60 * 1000; // 日
+            multiplier = 24 * 60 * 60 * 1000; // 日
+            break;
         default:
             return null;
     }
+
+    const ms = value * multiplier;
+    if (!Number.isSafeInteger(ms) || ms <= 0) return null;
+    return ms;
 }

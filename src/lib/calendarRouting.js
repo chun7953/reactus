@@ -37,15 +37,36 @@ export function resolveCalendarRoute(event, monitors, properties = event?.extend
     if (hasCalendarRoutingMetadata(properties)) {
         const monitorId = String(properties?.reactusMonitorId || '');
         const channelId = String(properties?.reactusChannelId || '');
+        const triggerKeyword = cleanCalendarTrigger(properties?.reactusTriggerKeyword);
+        const metadataType = String(properties?.reactusType || '');
         let monitor = monitorId
             ? list.find(candidate => String(candidate?.id) === monitorId) || null
             : null;
         if (!monitor && channelId) {
             const sameChannel = list.filter(candidate => String(candidate?.channel_id) === channelId);
-            if (sameChannel.length === 1) monitor = sameChannel[0];
+            if (triggerKeyword) {
+                const byKeyword = sameChannel.filter(
+                    candidate => cleanCalendarTrigger(candidate?.trigger_keyword) === triggerKeyword,
+                );
+                if (byKeyword.length === 1) monitor = byKeyword[0];
+            }
+            if (!monitor && sameChannel.length === 1) {
+                monitor = sameChannel[0];
+            }
+            if (!monitor && sameChannel.length > 1 && (metadataType === 'giveaway' || metadataType === 'post')) {
+                const byType = sameChannel.filter(candidate => {
+                    const isGiveaway = cleanCalendarTrigger(candidate?.trigger_keyword) === 'ラキショ';
+                    return metadataType === 'giveaway' ? isGiveaway : !isGiveaway;
+                });
+                if (byType.length === 1) monitor = byType[0];
+            }
+        } else if (!monitor && !channelId && triggerKeyword) {
+            const byKeyword = list.filter(
+                candidate => cleanCalendarTrigger(candidate?.trigger_keyword) === triggerKeyword,
+            );
+            if (byKeyword.length === 1) monitor = byKeyword[0];
         }
         if (!monitor) return null;
-        const metadataType = String(properties?.reactusType || '');
         const type = metadataType === 'giveaway' || metadataType === 'post'
             ? metadataType
             : (cleanCalendarTrigger(monitor.trigger_keyword) === 'ラキショ' ? 'giveaway' : 'post');

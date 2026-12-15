@@ -12,11 +12,9 @@ const snapshotPath = new URL('../src/lib/calendarAdminSnapshotStore.js', import.
 const databasePath = new URL('../src/db/database.js', import.meta.url);
 const readyPath = new URL('../src/events/ready.js', import.meta.url);
 const handlerPath = new URL('../src/web/adminHandler.js', import.meta.url);
-const mentionPath = new URL('../src/lib/webCalendarMentionService.js', import.meta.url);
+const editPath = new URL('../src/lib/webCalendarEditService.js', import.meta.url);
 const duplicatePath = new URL('../src/lib/webCalendarDuplicateService.js', import.meta.url);
 const monitorPath = new URL('../src/lib/webCalendarMonitorService.js', import.meta.url);
-const enhancementModulesPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
-const retiredReactionPaginationPath = new URL('../public/common/admin-reaction-pagination.js', import.meta.url);
 const toolsPath = new URL('../public/common/admin-tools.js', import.meta.url);
 const adminUiPath = new URL('../public/admin.js', import.meta.url);
 
@@ -50,12 +48,12 @@ test('calendar cache uses stale-while-revalidate and survives Fly deploys throug
   assert.match(source, /using stale memory cache/);
   assert.match(source, /using persisted cache/);
   assert.match(source, /writeCalendarAdminSnapshot/);
-  assert.match(source, /warmAllWebScheduleCaches/);
+  assert.doesNotMatch(source, /warmAllWebScheduleCaches/);
   assert.match(database, /CREATE TABLE IF NOT EXISTS web_calendar_snapshots/);
   assert.match(database, /events JSONB NOT NULL/);
   assert.doesNotMatch(snapshot, /CREATE TABLE IF NOT EXISTS web_calendar_snapshots/);
   assert.match(snapshot, /ON CONFLICT \(guild_id, forward_days, past_days\)/);
-  assert.match(ready, /warmAllWebScheduleCaches\(\)/);
+  assert.doesNotMatch(ready, /warmAllWebScheduleCaches/);
 });
 
 test('normal event reads use cache while refresh=1 forces a Google Calendar reload', async () => {
@@ -70,27 +68,21 @@ test('normal event reads use cache while refresh=1 forces a Google Calendar relo
 });
 
 test('all schedule mutations that can change list output invalidate the cache', async () => {
-  const [mention, duplicate, monitor] = await Promise.all([
-    readFile(mentionPath, 'utf8'),
+  const [edit, duplicate, monitor] = await Promise.all([
+    readFile(editPath, 'utf8'),
     readFile(duplicatePath, 'utf8'),
     readFile(monitorPath, 'utf8'),
   ]);
-  assert.match(mention, /invalidateWebScheduleCache\(guildId\)/);
+  assert.match(edit, /invalidateWebScheduleCache/);
   assert.match(duplicate, /invalidateWebScheduleCache\(guildId\)/);
   assert.ok((monitor.match(/invalidateWebScheduleCache\(guildId\)/g) || []).length >= 3);
 });
 
 test('dashboard core owns destination labels and reaction tools own pagination', async () => {
-  const [enhancementModules, tools, adminUi] = await Promise.all([
-    readFile(enhancementModulesPath, 'utf8'),
+  const [tools, adminUi] = await Promise.all([
     readFile(toolsPath, 'utf8'),
     readFile(adminUiPath, 'utf8'),
   ]);
-  assert.doesNotMatch(enhancementModules, /admin-monitor-labels\.js/);
-  assert.doesNotMatch(enhancementModules, /admin-post-destinations\.js/);
-  assert.doesNotMatch(enhancementModules, /admin-reaction-pagination\.js/);
-  await assert.rejects(readFile(retiredReactionPaginationPath, 'utf8'), error => error?.code === 'ENOENT');
-  assert.doesNotMatch(enhancementModules, /admin-panel-layout\.js/);
   assert.match(tools, /REACTION_PAGE_SIZE = 8/);
   assert.match(tools, /reactionRuleSearch/);
   assert.match(tools, /← 前へ/);

@@ -15,4 +15,10 @@ test('parseDuration accepts spaces and uppercase units', () => {
 test('parseDuration rejects unsupported formats', () => {
     assert.equal(parseDuration('tomorrow'), null);
     assert.equal(parseDuration('30s'), null);
+    assert.equal(parseDuration('0m'), null);
+    assert.equal(parseDuration('-5h'), null);
+    assert.equal(parseDuration('abc 10m xyz'), null);
+    assert.equal(parseDuration('10m 20h'), null);
+    assert.equal(parseDuration(null), null);
+    assert.equal(parseDuration(123), null);
 });

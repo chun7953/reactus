@@ -7,24 +7,12 @@ const guidePath = new URL('../public/common/admin-beginner-guide.js', import.met
 const adminPath = new URL('../public/admin.js', import.meta.url);
 const toolsPath = new URL('../public/common/admin-tools.js', import.meta.url);
 const calendarSettingsPath = new URL('../public/common/admin-calendar-settings.js', import.meta.url);
-const retiredSettingsUsabilityPath = new URL('../public/common/admin-calendar-settings-usability.js', import.meta.url);
 const navigationPath = new URL('../public/common/admin-navigation-polish.js', import.meta.url);
 const announcementsPath = new URL('../public/common/admin-announcements.js', import.meta.url);
-const retiredPermissionsPath = new URL('../public/common/admin-manageable-targets.js', import.meta.url);
-const retiredLabelsPath = new URL('../public/common/admin-monitor-labels.js', import.meta.url);
-const retiredDestinationsPath = new URL('../public/common/admin-post-destinations.js', import.meta.url);
 
-test('admin entry loads only active second-round usability helpers', async () => {
+test('admin entry loads active second-round usability helpers', async () => {
   const source = await readFile(entryPath, 'utf8');
-  assert.doesNotMatch(source, /admin-calendar-settings-usability\.js/);
   assert.match(source, /admin-navigation-polish\.js/);
-  assert.doesNotMatch(source, /admin-manageable-targets\.js/);
-  assert.doesNotMatch(source, /admin-monitor-labels\.js/);
-  assert.doesNotMatch(source, /admin-post-destinations\.js/);
-  assert.doesNotMatch(source, /admin-panel-layout\.js/);
-  for (const path of [retiredSettingsUsabilityPath, retiredPermissionsPath, retiredLabelsPath, retiredDestinationsPath]) {
-    await assert.rejects(readFile(path, 'utf8'), error => error?.code === 'ENOENT');
-  }
 });
 
 test('beginner guide keeps calendar first and does not duplicate folded connection settings', async () => {

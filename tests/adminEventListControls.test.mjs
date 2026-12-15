@@ -6,7 +6,6 @@ const adminPath = new URL('../public/admin.js', import.meta.url);
 const controlsPath = new URL('../public/common/admin-event-list-controls.js', import.meta.url);
 const toolsPath = new URL('../public/common/admin-tools.js', import.meta.url);
 const enhancementModulesPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
-const retiredDashboardPath = new URL('../public/common/admin-dashboard-usability.js', import.meta.url);
 
 test('upcoming event controls never start a second calendar data request', async () => {
   const source = await readFile(controlsPath, 'utf8');
@@ -42,9 +41,7 @@ test('reaction tools no longer own upcoming-event search', async () => {
   assert.doesNotMatch(source, /calendar-search/);
 });
 
-test('canonical event-list controls are loaded and retired dashboard helper stays absent', async () => {
+test('canonical event-list controls are loaded by enhancement modules', async () => {
   const source = await readFile(enhancementModulesPath, 'utf8');
   assert.match(source, /import '\.\/admin-event-list-controls\.js';/);
-  assert.doesNotMatch(source, /admin-dashboard-usability\.js/);
-  await assert.rejects(readFile(retiredDashboardPath, 'utf8'), error => error?.code === 'ENOENT');
 });

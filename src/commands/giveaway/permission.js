@@ -1,6 +1,7 @@
 // src/commands/giveaway/permission.js (修正後)
 
 import { SlashCommandBuilder, MessageFlags, PermissionsBitField } from 'discord.js';
+import { triggerAutoBackup } from '../../lib/autoBackup.js';
 import { get, getDBPool } from '../../lib/settingsCache.js';
 
 export default {
@@ -44,8 +45,10 @@ export default {
                 'INSERT INTO guild_configs (guild_id, giveaway_manager_roles) VALUES ($1, $2) ON CONFLICT (guild_id) DO UPDATE SET giveaway_manager_roles = EXCLUDED.giveaway_manager_roles',
                 [interaction.guildId, newRoles]
             );
+            const backupSuccess = await triggerAutoBackup(interaction.guildId);
+            const backupMessage = backupSuccess ? '\n設定は自動でバックアップされました。' : '\n注意: 設定のバックアップに失敗しました。';
 
-            await interaction.editReply(`✅ ロール ${role} にGiveawayの管理権限を付与しました。`);
+            await interaction.editReply(`✅ ロール ${role} にGiveawayの管理権限を付与しました。${backupMessage}`);
 
         } else if (subcommand === 'remove') {
             if (!managerRoles.has(role.id)) {
@@ -55,8 +58,10 @@ export default {
             const newRoles = Array.from(managerRoles);
 
             await pool.query('UPDATE guild_configs SET giveaway_manager_roles = $1 WHERE guild_id = $2', [newRoles, interaction.guildId]);
+            const backupSuccess = await triggerAutoBackup(interaction.guildId);
+            const backupMessage = backupSuccess ? '\n設定は自動でバックアップされました。' : '\n注意: 設定のバックアップに失敗しました。';
 
-            await interaction.editReply(`✅ ロール ${role} からGiveawayの管理権限を削除しました。`);
+            await interaction.editReply(`✅ ロール ${role} からGiveawayの管理権限を削除しました。${backupMessage}`);
 
         } else if (subcommand === 'list') {
             if (managerRoles.size === 0) {

@@ -68,16 +68,48 @@ test('old stored role metadata is still readable', () => {
     });
 });
 
-test('switching back to none removes stale custom target metadata', () => {
-    const next = applyMentionPrivateProperties({
-        reactusMentionMode:'none',
-        reactusMentionTargets:'r:111111111111111111',
-        reactusMentionRoleId:'444444444444444444',
-        reactusAssetId:'asset-1',
-    }, { mode:'none' });
-    assert.deepEqual(next, {
-        reactusMentionMode:'none',
-        reactusAssetId:'asset-1',
+test('switching back to none explicitly clears stale mention keys for patch, shadows master on instance, and omits nulls for insert', () => {
+    const patchNext = applyMentionPrivateProperties({
+        reactusMentionMode: 'none',
+        reactusMentionTargets: 'r:111111111111111111',
+        reactusMentionRoleId: '444444444444444444',
+        reactusAssetId: 'asset-1',
+    }, { mode: 'none' });
+    assert.deepEqual(patchNext, {
+        reactusMentionMode: 'none',
+        reactusMentionTargets: null,
+        reactusMentionRoleId: null,
+        reactusAssetId: 'asset-1',
+    });
+
+    const instanceNext = applyMentionPrivateProperties({
+        reactusMentionMode: 'none',
+        reactusMentionTargets: 'r:111111111111111111',
+        reactusAssetId: 'asset-1',
+    }, { mode: 'none' }, {
+        masterProperties: { reactusMentionTargets: 'r:111111111111111111' },
+    });
+    assert.deepEqual(instanceNext, {
+        reactusMentionMode: 'none',
+        reactusMentionTargets: '',
+        reactusMentionRoleId: null,
+        reactusAssetId: 'asset-1',
+    });
+    assert.deepEqual(mentionConfigFromPrivate({
+        reactusMentionMode: 'none',
+        reactusMentionTargets: 'r:111111111111111111',
+        ...instanceNext,
+    }), { mode: 'none', targets: [] });
+
+    const insertNext = applyMentionPrivateProperties({
+        reactusMentionMode: 'none',
+        reactusMentionTargets: 'r:111111111111111111',
+        reactusMentionRoleId: '444444444444444444',
+        reactusAssetId: 'asset-1',
+    }, { mode: 'none' }, { forInsert: true });
+    assert.deepEqual(insertNext, {
+        reactusMentionMode: 'none',
+        reactusAssetId: 'asset-1',
     });
 });
 

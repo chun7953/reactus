@@ -1,7 +1,4 @@
-import { google } from 'googleapis';
-import { initializeSheetsAPI } from './sheetsAPI.js';
 import { get } from './settingsCache.js';
-import { parseJstDateTime } from './calendarScheduling.js';
 import {
     bindCalendarPostImageOwner,
     cloneCalendarPostImage,
@@ -17,16 +14,14 @@ import {
     calendarDisplaySummary,
     resolveCalendarRoute,
 } from './calendarRouting.js';
-
-function parseRequiredDateTime(value) {
-    const result = parseJstDateTime(String(value || '').replace('T', ' '));
-    if (!result) throw new Error('複製先の開始日時を正しく入力してください。');
-    return result;
-}
+import {
+    calendarPermissionHelp,
+    createGoogleCalendarClient,
+    parseRequiredWebDateTime,
+} from './webCalendarShared.js';
 
 function permissionHelp(auth, calendarId) {
-    const email = auth?.email ? ` サービスアカウント: ${auth.email}` : '';
-    return `カレンダー ${calendarId} に予定を書き込めません。GoogleカレンダーでReactusのサービスアカウントに「予定の変更」権限を付けてください。${email}`;
+    return calendarPermissionHelp(auth, calendarId, '予定を書き込めません');
 }
 
 async function effectivePrivateProperties(calendar, calendarId, source) {
@@ -47,13 +42,12 @@ async function effectivePrivateProperties(calendar, calendarId, source) {
 
 export async function duplicateWebSchedule(guildId, { calendarId, eventId, startTime }) {
     if (!calendarId || !eventId) throw new Error('複製元の予定を特定できません。');
-    const newStart = parseRequiredDateTime(startTime);
+    const newStart = parseRequiredWebDateTime(startTime, '複製先の開始日時');
     const monitors = await get.monitorsByGuild(guildId);
     const calendarMonitors = monitors.filter(monitor => monitor.calendar_id === calendarId);
     if (!calendarMonitors.length) throw new Error('このカレンダーを操作する権限がありません。');
 
-    const { auth } = await initializeSheetsAPI();
-    const calendar = google.calendar({ version: 'v3', auth });
+    const { calendar, auth } = await createGoogleCalendarClient();
     let source;
     try {
         source = (await calendar.events.get({ calendarId, eventId })).data;

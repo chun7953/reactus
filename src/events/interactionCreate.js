@@ -5,11 +5,20 @@ import { logCommandError } from '../lib/logger.js';
 import { getDBPool } from '../lib/settingsCache.js';
 import { toggleGiveawayParticipant } from '../lib/giveawayParticipation.js';
 import { providerTelemetry } from '../lib/providerTelemetry.js';
+import {
+    GIVEAWAY_DISPLAY_COOLDOWN_MS,
+    loadAuthoritativeGiveaway,
+    scheduleGiveawayDisplaySync,
+} from '../lib/giveawayMessageSync.js';
 
 // A failed interaction must not escape to the process-level shutdown handler.
 export async function handleGiveawayParticipation(interaction, {
-    getPool = getDBPool, toggleParticipant = toggleGiveawayParticipant, logger = console,
+    getPool = getDBPool,
+    toggleParticipant = toggleGiveawayParticipant,
+    loadGiveaway = loadAuthoritativeGiveaway,
+    logger = console,
     telemetry = providerTelemetry,
+    displayCooldownMs = GIVEAWAY_DISPLAY_COOLDOWN_MS,
 } = {}) {
     const started = performance.now();
     const arrivalAgeMs = Date.now() - interaction.createdTimestamp;
@@ -28,9 +37,11 @@ export async function handleGiveawayParticipation(interaction, {
         logger.warn('[Giveaway] Slow initial response:', { arrivalAgeMs, ackMs });
     }
 
+    let pool;
     let giveaway;
     try {
-        giveaway = await toggleParticipant(await getPool(), interaction.message.id, interaction.user.id);
+        pool = await getPool();
+        giveaway = await toggleParticipant(pool, interaction.message.id, interaction.user.id);
     } catch (error) {
         logger.error('[Giveaway] Participant database update failed:', error);
         try {
@@ -51,55 +62,117 @@ export async function handleGiveawayParticipation(interaction, {
         logger.error('[Giveaway] Participation response failed:', error);
     }
     if (!giveaway) return;
+
+    await scheduleGiveawayDisplaySync(interaction.client, interaction.message.id, {
+        pool,
+        message: interaction.message,
+        fallbackHost: `ボット(${interaction.client.user.username})`,
+        loadGiveaway,
+        cooldownMs: displayCooldownMs,
+        logger,
+    });
+}
+
+const IGNORABLE_INTERACTION_ERROR_CODES = new Set([10062, 40060]);
+
+export function isIgnorableInteractionError(error) {
+    return IGNORABLE_INTERACTION_ERROR_CODES.has(Number(error?.code));
+}
+
+export async function safeInteractionRespond(interaction, payload, { logger = console } = {}) {
+    const options = typeof payload === 'string'
+        ? { content: payload, flags: [MessageFlags.Ephemeral] }
+        : payload;
     try {
-        const currentHostValue = interaction.message.embeds[0]?.fields?.[2]?.value || `ボット(${interaction.client.user.username})`;
-        const newEmbed = EmbedBuilder.from(interaction.message.embeds[0]).setFields(
-            { name: '当選者数', value: `${giveaway.winner_count}名`, inline: true },
-            { name: '参加者', value: `${giveaway.participants.length}名`, inline: true },
-            { name: '主催者', value: currentHostValue },
-        );
-        await interaction.message.edit({ embeds: [newEmbed] });
+        if (interaction.replied) {
+            await interaction.followUp(options);
+        } else if (interaction.deferred) {
+            const editPayload = { ...options };
+            delete editPayload.flags;
+            await interaction.editReply(editPayload);
+        } else {
+            await interaction.reply(options);
+        }
+        return true;
     } catch (error) {
-        logger.error('[Giveaway] Participant display update failed:', error);
+        if (isIgnorableInteractionError(error)) {
+            logger.warn('[Interaction] Ignored expired or already-acknowledged response error:', { code: error.code });
+        } else {
+            logger.error('[Interaction] Failed to send interaction response:', error);
+        }
+        return false;
     }
 }
 
-export default {
-    name: Events.InteractionCreate,
-    async execute(interaction) {
-        if (!interaction.inGuild()) return;
+export async function handleInteractionCreate(interaction, {
+    logError = logCommandError,
+    logger = console,
+    loadReactionExporter = () => import('../lib/reactionExporter.js'),
+    giveawayHandler = handleGiveawayParticipation,
+} = {}) {
+    try {
+        if (!interaction?.inGuild?.()) return;
 
-        if (interaction.isChatInputCommand()) {
-            const command = interaction.client.commands.get(interaction.commandName);
-            if (!command) { console.error(`No command matching ${interaction.commandName} was found.`); await interaction.reply({ content: '存在しないコマンドです。', flags: [MessageFlags.Ephemeral] }); return; }
-            const { cooldowns } = interaction.client;
-            if (!cooldowns.has(command.data.name)) { cooldowns.set(command.data.name, new Collection()); }
-            const now = Date.now();
-            const timestamps = cooldowns.get(command.data.name);
-            const defaultCooldownDuration = 3;
-            const cooldownAmount = (command.cooldown ?? defaultCooldownDuration) * 1000;
-            if (timestamps.has(interaction.user.id)) {
-                const expirationTime = timestamps.get(interaction.user.id) + cooldownAmount;
-                if (now < expirationTime) {
-                    const expiredTimestamp = Math.round(expirationTime / 1000);
-                    return interaction.reply({ content: `このコマンドを再度使用するには、<t:${expiredTimestamp}:R>までお待ちください。`, flags: [MessageFlags.Ephemeral] });
-                }
+        if (interaction.isChatInputCommand?.()) {
+            const command = interaction.client?.commands?.get(interaction.commandName);
+            if (!command) {
+                logger.error(`No command matching ${interaction.commandName} was found.`);
+                await safeInteractionRespond(interaction, {
+                    content: '存在しないコマンドです。',
+                    flags: [MessageFlags.Ephemeral],
+                }, { logger });
+                return;
             }
-            timestamps.set(interaction.user.id, now);
-            setTimeout(() => timestamps.delete(interaction.user.id), cooldownAmount);
+
+            const { cooldowns } = interaction.client;
+            if (cooldowns) {
+                if (!cooldowns.has(command.data.name)) {
+                    cooldowns.set(command.data.name, new Collection());
+                }
+                const now = Date.now();
+                const timestamps = cooldowns.get(command.data.name);
+                const defaultCooldownDuration = 3;
+                const cooldownAmount = (command.cooldown ?? defaultCooldownDuration) * 1000;
+                if (timestamps.has(interaction.user.id)) {
+                    const expirationTime = timestamps.get(interaction.user.id) + cooldownAmount;
+                    if (now < expirationTime) {
+                        const expiredTimestamp = Math.round(expirationTime / 1000);
+                        await safeInteractionRespond(interaction, {
+                            content: `このコマンドを再度使用するには、<t:${expiredTimestamp}:R>までお待ちください。`,
+                            flags: [MessageFlags.Ephemeral],
+                        }, { logger });
+                        return;
+                    }
+                }
+                timestamps.set(interaction.user.id, now);
+                const timer = setTimeout(() => timestamps.delete(interaction.user.id), cooldownAmount);
+                timer.unref?.();
+            }
+
             try {
                 await command.execute(interaction);
             } catch (error) {
-                console.error(`Error executing ${interaction.commandName}:`, error);
-                logCommandError(interaction, error);
-                const errorMessage = 'コマンドの実行中にエラーが発生しました！';
-                if (interaction.replied || interaction.deferred) { await interaction.followUp({ content: errorMessage, flags: [MessageFlags.Ephemeral] }); }
-                else { await interaction.reply({ content: errorMessage, flags: [MessageFlags.Ephemeral] }); }
+                if (isIgnorableInteractionError(error)) {
+                    logger.warn(`[Interaction] Command /${interaction.commandName} hit expired/duplicate interaction:`, { code: error.code });
+                    return;
+                }
+                logger.error(`Error executing ${interaction.commandName}:`, error);
+                try {
+                    logError(interaction, error);
+                } catch (logErr) {
+                    logger.error('[Interaction] logCommandError failed:', logErr);
+                }
+                await safeInteractionRespond(interaction, {
+                    content: 'コマンドの実行中にエラーが発生しました！',
+                    flags: [MessageFlags.Ephemeral],
+                }, { logger });
             }
+            return;
         }
-        else if (interaction.isButton()) {
+
+        if (interaction.isButton?.()) {
             if (interaction.customId.startsWith('giveaway_participate')) {
-                await handleGiveawayParticipation(interaction);
+                await giveawayHandler(interaction);
                 return;
             }
 
@@ -107,26 +180,50 @@ export default {
                 const messageId = interaction.customId.split('_')[1];
                 const row = new ActionRowBuilder().addComponents(
                     new ButtonBuilder().setCustomId(`csv_public_${messageId}`).setLabel('全員に公開').setStyle(ButtonStyle.Secondary),
-                    new ButtonBuilder().setCustomId(`csv_ephemeral_${messageId}`).setLabel('自分のみに表示').setStyle(ButtonStyle.Primary)
+                    new ButtonBuilder().setCustomId(`csv_ephemeral_${messageId}`).setLabel('自分のみに表示').setStyle(ButtonStyle.Primary),
                 );
-                await interaction.reply({ content: '集計結果の表示方法を選んでください。', components: [row], flags: [MessageFlags.Ephemeral] });
+                await safeInteractionRespond(interaction, {
+                    content: '集計結果の表示方法を選んでください。',
+                    components: [row],
+                    flags: [MessageFlags.Ephemeral],
+                }, { logger });
                 return;
             }
+
             const isPublic = interaction.customId.startsWith('csv_public_');
             const isEphemeral = interaction.customId.startsWith('csv_ephemeral_');
             if (isPublic || isEphemeral) {
                 const messageId = interaction.customId.split('_')[2];
                 try {
                     const message = await interaction.channel.messages.fetch(messageId);
-                    const { ReactionExporter } = await import('../lib/reactionExporter.js');
+                    const { ReactionExporter } = await loadReactionExporter();
                     const exporter = new ReactionExporter(interaction.client, message);
                     await exporter.execute(interaction, isPublic);
                 } catch (error) {
-                    console.error('Button interaction for CSV export failed:', error);
-                    if (interaction.deferred || interaction.replied) { await interaction.editReply({ content: '集計対象のメッセージが見つからないか、エラーが発生しました。' }); }
-                    else { await interaction.reply({ content: '集計対象のメッセージが見つからないか、エラーが発生しました。', flags: [MessageFlags.Ephemeral] }); }
+                    if (isIgnorableInteractionError(error)) {
+                        logger.warn('[Interaction] CSV export button hit expired/duplicate interaction:', { code: error.code });
+                        return;
+                    }
+                    logger.error('Button interaction for CSV export failed:', error);
+                    await safeInteractionRespond(interaction, {
+                        content: '集計対象のメッセージが見つからないか、エラーが発生しました。',
+                        flags: [MessageFlags.Ephemeral],
+                    }, { logger });
                 }
             }
         }
+    } catch (error) {
+        if (isIgnorableInteractionError(error)) {
+            logger.warn('[Interaction] Ignored top-level expired/duplicate interaction error:', { code: error.code });
+            return;
+        }
+        logger.error('[Interaction] Unexpected error in interaction handler:', error);
+    }
+}
+
+export default {
+    name: Events.InteractionCreate,
+    async execute(interaction) {
+        await handleInteractionCreate(interaction);
     },
 };

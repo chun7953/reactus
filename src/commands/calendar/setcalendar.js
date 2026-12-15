@@ -1,12 +1,18 @@
-import { SlashCommandBuilder, MessageFlags } from 'discord.js';
+import { SlashCommandBuilder, MessageFlags, PermissionsBitField } from 'discord.js';
 import { triggerAutoBackup } from '../../lib/autoBackup.js';
 import { get } from '../../lib/settingsCache.js';
 import { createWebCalendarMonitor } from '../../lib/webCalendarMonitorService.js';
+import {
+    assertMemberCanUseMentions,
+    requireMemberManageChannel,
+    resolveInteractionMember,
+} from '../../lib/permissionUtils.js';
 
 export default {
     data: new SlashCommandBuilder()
         .setName('setcalendar')
         .setDescription('カレンダー通知を設定します。ID省略時はメインカレンダーを使用。')
+        .setDefaultMemberPermissions(PermissionsBitField.Flags.ManageMessages)
         .addStringOption(option =>
             option.setName('trigger_keyword')
                 .setDescription('トリガーキーワード（【】は不要。例: ご連絡, GvGアンケ）')
@@ -27,6 +33,12 @@ export default {
         const { channelId, guildId, guild } = interaction;
 
         try {
+            const member = await resolveInteractionMember(interaction);
+            const channel = await requireMemberManageChannel({ guild, member, channel: interaction.channel, channelId });
+            if (mentionRole) {
+                assertMemberCanUseMentions({ guild, member, channel, roleIds: [mentionRole.id] });
+            }
+
             let targetCalendarId = calendarIdInput;
             if (!targetCalendarId) {
                 const mainCal = await get.guildConfig(guildId);

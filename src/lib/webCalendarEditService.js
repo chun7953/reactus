@@ -1,9 +1,9 @@
-import { google } from 'googleapis';
-import { initializeSheetsAPI } from './sheetsAPI.js';
 import { get } from './settingsCache.js';
-import { buildRecurrence, formatJstDateTime, parseJstDateTime } from './calendarScheduling.js';
+import { formatJstDateTime } from './calendarScheduling.js';
 import { buildPrivatePropertiesPatch } from './calendarEditHelpers.js';
+import { mergeDetailMentions } from './calendarMentions.js';
 import { webScheduleDetail } from './webCalendarEditHelpers.js';
+import { invalidateWebScheduleCache } from './webCalendarAdmin.js';
 import {
     bindCalendarPostImageOwner,
     cloneCalendarPostImage,
@@ -20,65 +20,17 @@ import {
     buildCalendarRoutingProperties,
     resolveCalendarRoute,
 } from './calendarRouting.js';
-
-async function calendarClient() {
-    const { auth } = await initializeSheetsAPI();
-    return { calendar: google.calendar({ version: 'v3', auth }), auth };
-}
+import {
+    calendarPermissionHelp,
+    createGoogleCalendarClient,
+    decodeWebImage,
+    normalizeWebPrizes,
+    normalizeWebRecurrence,
+    parseRequiredWebDateTime,
+} from './webCalendarShared.js';
 
 function permissionHelp(auth, calendarId) {
-    const email = auth?.email ? ` サービスアカウント: ${auth.email}` : '';
-    return `カレンダー ${calendarId} の予定を変更できません。GoogleカレンダーでReactusのサービスアカウントに「予定の変更」権限を付けてください。${email}`;
-}
-
-function parseRequiredDateTime(value, label) {
-    const result = parseJstDateTime(String(value || '').replace('T', ' '));
-    if (!result) throw new Error(`${label}を正しく入力してください。`);
-    return result;
-}
-
-function normalizeRecurrence(input, start) {
-    const recurrence = input || {};
-    return buildRecurrence({
-        unit: recurrence.unit || 'once',
-        interval: Number(recurrence.interval || 1),
-        weekdays: Array.isArray(recurrence.weekdays) ? recurrence.weekdays.join(',') : recurrence.weekdays,
-        monthlyDay: recurrence.monthlyDay === '' || recurrence.monthlyDay === undefined || recurrence.monthlyDay === null
-            ? null : Number(recurrence.monthlyDay),
-        monthlyWeek: recurrence.monthlyWeek || null,
-        monthlyWeekday: recurrence.monthlyWeekday || null,
-        until: recurrence.until || null,
-        count: recurrence.count === '' || recurrence.count === undefined || recurrence.count === null
-            ? null : Number(recurrence.count),
-        start,
-    });
-}
-
-function normalizePrizes(rawPrizes) {
-    const prizes = Array.isArray(rawPrizes) ? rawPrizes : [];
-    if (prizes.length < 1) throw new Error('景品を1つ以上追加してください。');
-    if (prizes.length > 50) throw new Error('1つの予定に登録できる景品は50件までです。');
-    return prizes.map((entry, index) => {
-        const prize = String(entry?.name || '').trim();
-        const winners = Number(entry?.winners);
-        if (!prize) throw new Error(`景品${index + 1}の名前を入力してください。`);
-        if (!Number.isInteger(winners) || winners < 1 || winners > 100) {
-            throw new Error(`景品${index + 1}の当選人数は1〜100人で指定してください。`);
-        }
-        return { prize, winners };
-    });
-}
-
-function decodeImage(image) {
-    if (!image) return null;
-    if (!String(image.contentType || '').startsWith('image/')) throw new Error('画像ファイルを指定してください。');
-    const data = Buffer.from(String(image.base64 || ''), 'base64');
-    if (data.length === 0) throw new Error('画像データを読み込めませんでした。');
-    return {
-        filename: String(image.filename || 'image').slice(0, 255),
-        contentType: String(image.contentType),
-        data,
-    };
+    return calendarPermissionHelp(auth, calendarId, 'の予定を変更できません');
 }
 
 function effectivePrivate(master, source) {
@@ -88,15 +40,17 @@ function effectivePrivate(master, source) {
     };
 }
 
-async function resolveEvent(guildId, { calendarId, eventId, scope = 'instance' }) {
+async function resolveEvent(guildId, { calendarId, eventId, scope = 'instance' }, deps = {}) {
     if (!calendarId || !eventId) throw new Error('予定を特定できません。');
     if (!['instance', 'future', 'series'].includes(scope)) throw new Error('編集範囲が正しくありません。');
 
-    const monitors = await get.monitorsByGuild(guildId);
+    const getMonitors = deps.getMonitors || get.monitorsByGuild;
+    const getCalendarClient = deps.getCalendarClient || createGoogleCalendarClient;
+    const monitors = await getMonitors(guildId);
     const calendarMonitors = monitors.filter(monitor => monitor.calendar_id === calendarId);
     if (calendarMonitors.length === 0) throw new Error('このカレンダーを操作する権限がありません。');
 
-    const { calendar, auth } = await calendarClient();
+    const { calendar, auth } = await getCalendarClient();
     let source;
     try {
         source = (await calendar.events.get({ calendarId, eventId })).data;
@@ -117,7 +71,8 @@ async function resolveEvent(guildId, { calendarId, eventId, scope = 'instance' }
         }
     }
 
-    const sourceRoute = resolveCalendarRoute(source, calendarMonitors, effectivePrivate(master, source));
+    const mergedPrivate = effectivePrivate(master, source);
+    const sourceRoute = resolveCalendarRoute(source, calendarMonitors, mergedPrivate);
     if (!sourceRoute) throw new Error('Reactusが管理している予定ではありません。');
 
     if (scope === 'future' && !source.recurringEventId) {
@@ -128,7 +83,7 @@ async function resolveEvent(guildId, { calendarId, eventId, scope = 'instance' }
     const targetRoute = resolveCalendarRoute(
         target,
         calendarMonitors,
-        target === source ? effectivePrivate(master, source) : target.extendedProperties?.private || {},
+        target === source ? mergedPrivate : (target.extendedProperties?.private || {}),
     );
     const route = targetRoute || sourceRoute;
     if (!route) throw new Error('Reactusが管理している予定ではありません。');
@@ -140,6 +95,7 @@ async function resolveEvent(guildId, { calendarId, eventId, scope = 'instance' }
         source,
         target,
         master,
+        effectivePrivate: mergedPrivate,
         monitor: route.monitor,
         targetType: route.type,
         originalWasRecurring: Boolean(source.recurringEventId || source.recurrence?.length || master.recurrence?.length),
@@ -181,39 +137,52 @@ async function futureDetailEvent(resolved) {
         recurringEventId: resolved.master.id,
         extendedProperties: {
             ...(resolved.source.extendedProperties || {}),
-            private: effectivePrivate(resolved.master, resolved.source),
+            private: resolved.effectivePrivate,
         },
     };
 }
 
-export async function getWebScheduleDetail(guildId, request) {
-    const resolved = await resolveEvent(guildId, request);
+function targetDetailEvent(resolved) {
+    if (resolved.target === resolved.source && resolved.source.recurringEventId) {
+        return {
+            ...resolved.source,
+            extendedProperties: {
+                ...(resolved.source.extendedProperties || {}),
+                private: resolved.effectivePrivate,
+            },
+        };
+    }
+    return resolved.target;
+}
+
+export async function getWebScheduleDetail(guildId, request, deps = {}) {
+    const resolved = await resolveEvent(guildId, request, deps);
     const detailEvent = request.scope === 'future'
         ? await futureDetailEvent(resolved)
-        : resolved.target;
-    return {
+        : targetDetailEvent(resolved);
+    const detail = {
         ...webScheduleDetail(detailEvent, resolved.monitor),
         requestedEventId: resolved.source.id,
         editEventId: resolved.target.id,
         scope: request.scope || 'instance',
         originalWasRecurring: resolved.originalWasRecurring,
     };
+    return mergeDetailMentions(detail, resolved.monitor);
 }
 
-function privatePropertiesForUpdate(existing, payload, imageMode, newAssetId, monitor, targetType) {
-    const mentionMode = payload?.mention?.mode || 'default';
-    if (!['default', 'none', 'role'].includes(mentionMode)) throw new Error('メンション設定が正しくありません。');
-    const roleId = mentionMode === 'role' ? String(payload?.mention?.roleId || '').trim() : null;
-    if (mentionMode === 'role' && !/^\d+$/.test(roleId)) {
-        throw new Error('メンションするロールを選択してください。');
-    }
+function privatePropertiesForUpdate(existing, payload, imageMode, newAssetId, monitor, targetType, {
+    forInsert = false,
+    masterProperties = null,
+} = {}) {
+    const patched = buildPrivatePropertiesPatch(existing || {}, {
+        mentionConfig: payload?.mention || { mode: 'default' },
+        assetMode: imageMode,
+        assetId: newAssetId,
+        forInsert,
+        masterProperties,
+    });
     return {
-        ...buildPrivatePropertiesPatch(existing || {}, {
-            mention: mentionMode === 'none' ? false : true,
-            mentionRoleId: roleId,
-            assetMode: imageMode,
-            assetId: newAssetId,
-        }),
+        ...patched,
         ...buildCalendarRoutingProperties(monitor, targetType),
     };
 }
@@ -237,9 +206,9 @@ function buildRequestBody({ targetType, payload, start, privateProperties, recur
         };
     }
 
-    const end = parseRequiredDateTime(payload.endTime, '抽選終了日時');
+    const end = parseRequiredWebDateTime(payload.endTime, '抽選終了日時');
     if (end <= start) throw new Error('抽選終了日時は開始日時より後にしてください。');
-    const prizes = normalizePrizes(payload.prizes);
+    const prizes = normalizeWebPrizes(payload.prizes);
     const prizeLines = prizes.map(({ prize, winners }) => `【${prize}/${winners}】`);
     const description = [prizeLines.join('\n'), String(payload.message || '').trim()].filter(Boolean).join('\n');
     return {
@@ -252,7 +221,8 @@ function buildRequestBody({ targetType, payload, start, privateProperties, recur
     };
 }
 
-async function updateFutureSchedule(guildId, payload, resolved, targetType, start, imageMode, image) {
+async function updateFutureSchedule(guildId, payload, resolved, targetType, start, imageMode, image, deps = {}) {
+    const invalidateCache = deps.invalidateCache || invalidateWebScheduleCache;
     const targetStart = recurringTargetStart(resolved.source);
     const skipped = await countInstancesBefore(
         resolved.calendar,
@@ -262,22 +232,26 @@ async function updateFutureSchedule(guildId, payload, resolved, targetType, star
     );
 
     if (skipped === 0) {
-        return updateWebSchedule(guildId, { ...payload, scope: 'series' });
+        return updateWebSchedule(guildId, { ...payload, scope: 'series' }, deps);
     }
 
     const originalRecurrence = [...(resolved.master.recurrence || [])];
     if (!originalRecurrence.length) throw new Error('繰り返しルールが見つかりません。');
     const trimmedRecurrence = recurrenceBeforeTarget(originalRecurrence, targetStart);
-    const futureRecurrence = normalizeRecurrence(payload.recurrence, start);
-    const existingPrivate = resolved.master.extendedProperties?.private || {};
+    const futureRecurrence = normalizeWebRecurrence(payload.recurrence, start);
+    const existingPrivate = resolved.effectivePrivate;
     const oldAssetId = existingPrivate.reactusAssetId || null;
     let newAssetId = null;
 
     try {
         if (imageMode === 'replace') {
-            newAssetId = await storeCalendarPostImageBuffer(guildId, image);
+            newAssetId = deps.storeImage
+                ? await deps.storeImage(guildId, image)
+                : await storeCalendarPostImageBuffer(guildId, image);
         } else if (imageMode === 'keep' && oldAssetId) {
-            newAssetId = await cloneCalendarPostImage(guildId, oldAssetId);
+            newAssetId = deps.cloneImage
+                ? await deps.cloneImage(guildId, oldAssetId)
+                : await cloneCalendarPostImage(guildId, oldAssetId);
             if (!newAssetId) throw new Error('定期投稿の既存画像を複製できませんでした。');
         }
 
@@ -291,6 +265,7 @@ async function updateFutureSchedule(guildId, payload, resolved, targetType, star
             newAssetId,
             resolved.monitor,
             targetType,
+            { forInsert: true },
         );
         const requestBody = buildRequestBody({
             targetType,
@@ -313,11 +288,19 @@ async function updateFutureSchedule(guildId, payload, resolved, targetType, star
                 requestBody,
             })).data;
             if (newAssetId) {
-                await bindCalendarPostImageOwner(newAssetId, guildId, {
-                    calendarId: resolved.calendarId,
-                    eventId: created.id,
-                });
+                if (deps.bindImage) {
+                    await deps.bindImage(newAssetId, guildId, {
+                        calendarId: resolved.calendarId,
+                        eventId: created.id,
+                    });
+                } else {
+                    await bindCalendarPostImageOwner(newAssetId, guildId, {
+                        calendarId: resolved.calendarId,
+                        eventId: created.id,
+                    });
+                }
             }
+            invalidateCache(guildId);
             return created;
         } catch (error) {
             await resolved.calendar.events.patch({
@@ -330,43 +313,57 @@ async function updateFutureSchedule(guildId, payload, resolved, targetType, star
             throw error;
         }
     } catch (error) {
-        if (newAssetId) await deleteCalendarPostImage(newAssetId, guildId).catch(() => {});
+        if (newAssetId) {
+            await (deps.deleteImage
+                ? deps.deleteImage(newAssetId, guildId)
+                : deleteCalendarPostImage(newAssetId, guildId)).catch(() => {});
+        }
         if (error?.code === 403) throw new Error(permissionHelp(resolved.auth, resolved.calendarId));
         throw error;
     }
 }
 
-export async function updateWebSchedule(guildId, payload) {
+export async function updateWebSchedule(guildId, payload, deps = {}) {
+    const invalidateCache = deps.invalidateCache || invalidateWebScheduleCache;
     const scope = payload?.scope || 'instance';
     const resolved = await resolveEvent(guildId, {
         calendarId: payload?.calendarId,
         eventId: payload?.eventId,
         scope,
-    });
+    }, deps);
     const targetType = resolved.targetType;
     if (payload?.type !== targetType) throw new Error('予定の種類は編集時に変更できません。');
 
-    const start = parseRequiredDateTime(payload.startTime, targetType === 'giveaway' ? '抽選開始日時' : '投稿日時');
+    const start = parseRequiredWebDateTime(payload.startTime, targetType === 'giveaway' ? '抽選開始日時' : '投稿日時');
     const recurrenceAllowed = !resolved.originalWasRecurring || scope === 'series' || scope === 'future';
-    const recurrence = recurrenceAllowed ? normalizeRecurrence(payload.recurrence, start) : undefined;
+    const recurrence = recurrenceAllowed ? normalizeWebRecurrence(payload.recurrence, start) : undefined;
 
     const imageMode = payload?.imageMode || 'keep';
     if (!['keep', 'replace', 'remove'].includes(imageMode)) throw new Error('画像の変更方法が正しくありません。');
     if (resolved.originalWasRecurring && scope === 'instance' && imageMode !== 'keep') {
         throw new Error('定期予定の画像変更は「これ以降」または「繰り返し全体」で編集してください。');
     }
-    const image = imageMode === 'replace' ? decodeImage(payload.image) : null;
+    const image = imageMode === 'replace' ? decodeWebImage(payload.image) : null;
     if (imageMode === 'replace' && !image) throw new Error('置き換える画像を選択してください。');
 
     if (scope === 'future') {
-        return updateFutureSchedule(guildId, payload, resolved, targetType, start, imageMode, image);
+        return updateFutureSchedule(guildId, payload, resolved, targetType, start, imageMode, image, deps);
     }
 
-    const existingPrivate = resolved.target.extendedProperties?.private || {};
+    const existingPrivate = scope === 'series'
+        ? (resolved.master.extendedProperties?.private || {})
+        : resolved.effectivePrivate;
+    const masterProperties = (scope === 'instance' && resolved.source.recurringEventId)
+        ? (resolved.master.extendedProperties?.private || null)
+        : null;
     const oldAssetId = existingPrivate.reactusAssetId || null;
     let newAssetId = null;
     try {
-        if (image) newAssetId = await storeCalendarPostImageBuffer(guildId, image);
+        if (image) {
+            newAssetId = deps.storeImage
+                ? await deps.storeImage(guildId, image)
+                : await storeCalendarPostImageBuffer(guildId, image);
+        }
         const privateProperties = privatePropertiesForUpdate(
             existingPrivate,
             payload,
@@ -374,6 +371,7 @@ export async function updateWebSchedule(guildId, payload) {
             newAssetId,
             resolved.monitor,
             targetType,
+            { forInsert: false, masterProperties },
         );
         const requestBody = buildRequestBody({
             targetType,
@@ -398,17 +396,31 @@ export async function updateWebSchedule(guildId, payload) {
         }
 
         if (newAssetId) {
-            await bindCalendarPostImageOwner(newAssetId, guildId, {
-                calendarId: resolved.calendarId,
-                eventId: resolved.target.id,
-            });
+            if (deps.bindImage) {
+                await deps.bindImage(newAssetId, guildId, {
+                    calendarId: resolved.calendarId,
+                    eventId: resolved.target.id,
+                });
+            } else {
+                await bindCalendarPostImageOwner(newAssetId, guildId, {
+                    calendarId: resolved.calendarId,
+                    eventId: resolved.target.id,
+                });
+            }
         }
         if (imageMode !== 'keep' && oldAssetId) {
-            await deleteCalendarPostImage(oldAssetId, guildId).catch(() => {});
+            await (deps.deleteImage
+                ? deps.deleteImage(oldAssetId, guildId)
+                : deleteCalendarPostImage(oldAssetId, guildId)).catch(() => {});
         }
+        invalidateCache(guildId);
         return updated;
     } catch (error) {
-        if (newAssetId) await deleteCalendarPostImage(newAssetId, guildId).catch(() => {});
+        if (newAssetId) {
+            await (deps.deleteImage
+                ? deps.deleteImage(newAssetId, guildId)
+                : deleteCalendarPostImage(newAssetId, guildId)).catch(() => {});
+        }
         throw error;
     }
 }

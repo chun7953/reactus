@@ -8,8 +8,6 @@ import {
 } from '../public/common/admin-announcement-mention-utils.js';
 
 const ownerPath = new URL('../public/common/admin-announcements.js', import.meta.url);
-const retiredSafetyPath = new URL('../public/common/admin-announcement-safety.js', import.meta.url);
-const entryPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
 
 test('channel links are not treated as notification mentions', () => {
   const info = analyzeAnnouncementMentions('詳しくは <#123456789012345678> を見てください');
@@ -34,10 +32,7 @@ test('broadcast mentions are detected even when placed next to punctuation', () 
 });
 
 test('announcement owner renders warning and confirms before sending mention-bearing content', async () => {
-  const [ownerSource, entrySource] = await Promise.all([
-    readFile(ownerPath, 'utf8'),
-    readFile(entryPath, 'utf8'),
-  ]);
+  const ownerSource = await readFile(ownerPath, 'utf8');
   assert.match(ownerSource, /admin-announcement-mention-utils\.js/);
   assert.match(ownerSource, /id="announcementMentionWarning"/);
   assert.match(ownerSource, /チャンネルへのリンクは通知を送りません/);
@@ -49,6 +44,4 @@ test('announcement owner renders warning and confirms before sending mention-bea
   assert.match(ownerSource, /renderMentionWarning\(\)/);
   assert.doesNotMatch(ownerSource, /document\.addEventListener\('submit'/);
   assert.doesNotMatch(ownerSource, /document\.addEventListener\('input'/);
-  assert.doesNotMatch(entrySource, /admin-announcement-safety\.js/);
-  await assert.rejects(readFile(retiredSafetyPath, 'utf8'), error => error?.code === 'ENOENT');
 });

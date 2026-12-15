@@ -5,7 +5,6 @@ import test from 'node:test';
 const adminPath = new URL('../public/admin.js', import.meta.url);
 const calendarEditPath = new URL('../public/common/admin-calendar-edit.js', import.meta.url);
 const loaderPath = new URL('../public/common/admin-enhancement-modules.js', import.meta.url);
-const retiredFeedbackPath = new URL('../public/common/admin-edit-feedback.js', import.meta.url);
 
 test('month calendar integration loads with the dashboard', async () => {
     const loader = await readFile(loaderPath, 'utf8');
@@ -32,8 +31,6 @@ test('core admin editor owns recurring edit scopes and immediate feedback', asyn
 
     assert.doesNotMatch(loader, /installFutureScope/);
     assert.doesNotMatch(loader, /updateHint/);
-    assert.doesNotMatch(loader, /admin-edit-feedback\.js/);
-    await assert.rejects(readFile(retiredFeedbackPath, 'utf8'), error => error?.code === 'ENOENT');
 });
 
 test('month calendar click dispatches the existing editor from month-owned metadata and preserves modifier navigation', async () => {

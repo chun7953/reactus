@@ -4,6 +4,7 @@ import test from 'node:test';
 import {
     assertRuntimeConfig,
     buildConfig,
+    parseDbPoolMax,
     parsePort,
     validateRuntimeConfig,
 } from '../src/config.js';
@@ -15,16 +16,18 @@ function encodedCredentials() {
     })).toString('base64');
 }
 
-test('buildConfig reads the runtime port and required services', () => {
+test('buildConfig reads the runtime port, DB pool max, and required services', () => {
     const config = buildConfig({
         TOKEN: 'discord-token',
         DATABASE_URL: 'postgres://database',
         PORT: '9090',
+        DB_POOL_MAX: '5',
         GOOGLE_SHEETS_CREDENTIALS: encodedCredentials(),
         SPREADSHEET_ID: 'sheet-id',
     });
 
     assert.equal(config.web.port, 9090);
+    assert.equal(config.database.poolMax, 5);
     assert.deepEqual(assertRuntimeConfig(config), []);
 });
 
@@ -50,4 +53,13 @@ test('parsePort rejects invalid network ports', () => {
     assert.equal(parsePort(undefined), 8080);
     assert.throws(() => parsePort('0'), /PORT/);
     assert.throws(() => parsePort('not-a-number'), /PORT/);
+});
+
+test('parseDbPoolMax defaults to 3 and rejects invalid values', () => {
+    assert.equal(parseDbPoolMax(undefined), 3);
+    assert.equal(parseDbPoolMax(''), 3);
+    assert.equal(parseDbPoolMax('4'), 4);
+    assert.throws(() => parseDbPoolMax('0'), /DB_POOL_MAX/);
+    assert.throws(() => parseDbPoolMax('21'), /DB_POOL_MAX/);
+    assert.throws(() => parseDbPoolMax('abc'), /DB_POOL_MAX/);
 });

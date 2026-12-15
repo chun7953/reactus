@@ -1,7 +1,7 @@
 import {
     getWebScheduleDetail,
     updateWebSchedule,
-} from './webCalendarMentionService.js';
+} from './webCalendarEditService.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 

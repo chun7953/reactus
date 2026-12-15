@@ -61,15 +61,30 @@ function sessionExpiryMs(session) {
     return Number.isFinite(value) ? value : 0;
 }
 
+const MAX_SESSION_CACHE_ENTRIES = 500;
+
 function rememberSession(sessionHash, session) {
     const now = Date.now();
     const expiresAt = sessionExpiryMs(session);
     if (!sessionHash || !session || expiresAt <= now) return;
     if (isGuildAuthRevoking(session.guild_id)) return;
+    if (sessionCache.has(sessionHash)) sessionCache.delete(sessionHash);
     sessionCache.set(sessionHash, {
         session,
         cacheUntil: Math.min(now + SESSION_CACHE_TTL_MS, expiresAt),
     });
+    if (sessionCache.size > MAX_SESSION_CACHE_ENTRIES) {
+        for (const [key, entry] of sessionCache.entries()) {
+            if (entry.cacheUntil <= now || sessionExpiryMs(entry.session) <= now) {
+                sessionCache.delete(key);
+            }
+        }
+        while (sessionCache.size > MAX_SESSION_CACHE_ENTRIES) {
+            const oldestKey = sessionCache.keys().next().value;
+            if (oldestKey === undefined) break;
+            sessionCache.delete(oldestKey);
+        }
+    }
 }
 
 function readCachedSession(sessionHash) {

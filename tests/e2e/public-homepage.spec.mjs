@@ -20,7 +20,7 @@ async function expectSeoMetadata(page, canonicalUrl) {
 }
 
 test('public homepage presents the current Reactus workflow and SEO metadata without horizontal overflow', async ({ page }) => {
-  await page.goto('/index.html');
+  await page.goto('/');
 
   await expect(page).toHaveTitle(/Reactus \| Discord予約・定期投稿 × Google Calendar/);
   await expect(page.getByRole('heading', { level: 1 })).toContainText('Discord運用を');

@@ -29,6 +29,12 @@ import {
     calendarDisplaySummary,
     resolveCalendarRoute,
 } from '../../lib/calendarRouting.js';
+import {
+    assertMemberCanUseMentions,
+    requireMemberManageChannel,
+    resolveInteractionMember,
+} from '../../lib/permissionUtils.js';
+import { invalidateWebScheduleCache } from '../../lib/webCalendarAdmin.js';
 
 const REPEAT_UNIT_CHOICES = [
     { name: '繰り返さない', value: 'once' },
@@ -202,7 +208,7 @@ function recurrencePatch(interaction, start, originalWasRecurring, scope) {
     return recurrence || [];
 }
 
-async function imageEdit(interaction, targetEvent, originalWasRecurring, scope) {
+async function imageEdit(interaction, effectivePrivate, originalWasRecurring, scope) {
     const attachment = interaction.options.getAttachment('image');
     const removeImage = interaction.options.getBoolean('remove_image') === true;
     if (attachment && removeImage) throw new Error('画像の追加・置換と画像削除は同時に指定できません。');
@@ -210,7 +216,7 @@ async function imageEdit(interaction, targetEvent, originalWasRecurring, scope) 
         throw new Error('定期予定の画像変更は `scope:繰り返し全体` で行ってください。');
     }
 
-    const oldAssetId = targetEvent.extendedProperties?.private?.reactusAssetId || null;
+    const oldAssetId = effectivePrivate?.reactusAssetId || null;
     if (attachment) {
         const assetId = await storeCalendarPostImage(interaction.guildId, attachment);
         return { mode: 'replace', assetId, oldAssetId, createdAssetId: assetId };
@@ -219,17 +225,18 @@ async function imageEdit(interaction, targetEvent, originalWasRecurring, scope) 
     return { mode: 'keep', assetId: null, oldAssetId, createdAssetId: null };
 }
 
-function privatePropertiesForEdit(interaction, targetEvent, image, route) {
+function privatePropertiesForEdit(interaction, effectivePrivate, image, route, masterProperties = null) {
     const mention = interaction.options.getBoolean('mention');
     const mentionRole = interaction.options.getRole('mention_role');
     const hasPrivateChange = mention !== null || mentionRole || image.mode !== 'keep';
-    const existing = targetEvent.extendedProperties?.private || {};
+    const existing = effectivePrivate || {};
     const edited = hasPrivateChange
         ? buildPrivatePropertiesPatch(existing, {
             mention,
             mentionRoleId: mentionRole?.id || null,
             assetMode: image.mode,
             assetId: image.assetId,
+            masterProperties,
         })
         : { ...existing };
     return {
@@ -297,11 +304,16 @@ export default {
         const subcommand = interaction.options.getSubcommand();
         const eventId = interaction.options.getString('event_id');
         const scope = interaction.options.getString('scope') || 'instance';
-        const monitors = await get.monitorsByGuild(interaction.guildId);
-        const { calendar, auth } = await getCalendar();
+        let auth = null;
         let createdAssetId = null;
 
         try {
+            const member = await resolveInteractionMember(interaction);
+            const monitors = await get.monitorsByGuild(interaction.guildId);
+            const calendarInfo = await getCalendar();
+            const calendar = calendarInfo.calendar;
+            auth = calendarInfo.auth;
+
             const located = await locateEvent(calendar, monitors, eventId);
             if (!located) {
                 return interaction.editReply('指定されたイベントIDが、このサーバーの監視カレンダー内に見つかりませんでした。');
@@ -312,10 +324,33 @@ export default {
             const effectivePrivate = await resolveCalendarEventPrivateProperties(calendar, target.calendarId, target.event);
             const route = resolveCalendarRoute(target.event, calendarMonitors, effectivePrivate);
             if (!route) throw new Error('Reactusが管理している予定ではありません。');
+            const targetChannel = await requireMemberManageChannel({
+                guild: interaction.guild,
+                member,
+                channelId: route.monitor.channel_id,
+                forceFetch: true,
+            });
+            const mentionRole = interaction.options.getRole('mention_role');
+            const requestedMentionText = subcommand === 'post'
+                ? [
+                    interaction.options.getString('title') || '',
+                    interaction.options.getBoolean('clear_body') === true ? '' : (interaction.options.getString('body') || ''),
+                ].filter(Boolean).join('\n')
+                : (interaction.options.getBoolean('clear_message') === true ? '' : (interaction.options.getString('message') || ''));
+            assertMemberCanUseMentions({
+                guild: interaction.guild,
+                member,
+                channel: targetChannel,
+                text: requestedMentionText,
+                roleIds: mentionRole ? [mentionRole.id] : [],
+            });
             const window = currentEventWindow(target.event);
-            const image = await imageEdit(interaction, target.event, originalWasRecurring, scope);
+            const masterProperties = (scope === 'instance' && target.event.recurringEventId)
+                ? effectivePrivate
+                : null;
+            const image = await imageEdit(interaction, effectivePrivate, originalWasRecurring, scope);
             createdAssetId = image.createdAssetId;
-            const privateProperties = privatePropertiesForEdit(interaction, target.event, image, route);
+            const privateProperties = privatePropertiesForEdit(interaction, effectivePrivate, image, route, masterProperties);
 
             if (subcommand === 'post') {
                 if (route.type === 'giveaway') {
@@ -360,6 +395,7 @@ export default {
                     await deleteCalendarPostImage(image.oldAssetId, interaction.guildId).catch(() => {});
                 }
                 createdAssetId = null;
+                invalidateWebScheduleCache(interaction.guildId);
                 return interaction.editReply(`✅ 予約投稿を編集しました。\n**${updated.summary || summary}**${scope === 'series' ? '\n🔁 繰り返し全体を更新' : ''}${eventLink(updated)}`);
             }
 
@@ -414,6 +450,7 @@ export default {
                     await deleteCalendarPostImage(image.oldAssetId, interaction.guildId).catch(() => {});
                 }
                 createdAssetId = null;
+                invalidateWebScheduleCache(interaction.guildId);
                 return interaction.editReply(`✅ 抽選予定を編集しました。\n**${edited.prizes.map(item => `${item.prize} × ${item.winners}名`).join(' / ')}**${scope === 'series' ? '\n🔁 繰り返し全体を更新' : ''}${eventLink(updated)}`);
             }
         } catch (error) {

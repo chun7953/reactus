@@ -1,3 +1,8 @@
+import {
+    applyMentionPrivateProperties,
+    decodeMentionTargets,
+} from './calendarMentions.js';
+
 export function parseTriggeredSummary(summary = '') {
     const match = String(summary).match(/^【([^】]+)】(.*)$/s);
     if (!match) return { trigger: null, title: String(summary) };
@@ -83,27 +88,50 @@ export function editGiveawayDescription({
     };
 }
 
+export function sanitizePrivatePropertiesForInsert(properties = {}) {
+    const result = {};
+    for (const [key, value] of Object.entries(properties || {})) {
+        if (value === null || value === undefined) continue;
+        if (key === 'reactusMentionTargets' && String(value).trim() === '') continue;
+        result[key] = String(value);
+    }
+    return result;
+}
+
 export function buildPrivatePropertiesPatch(existing = {}, {
     mention = null,
     mentionRoleId = null,
+    mentionConfig = null,
     assetMode = 'keep',
     assetId = null,
+    forInsert = false,
+    masterProperties = null,
 } = {}) {
     if (mention === false && mentionRoleId) {
         throw new Error('メンションなしとメンションロールは同時に指定できません。');
     }
 
-    const next = { ...existing };
-    if (mention !== null || mentionRoleId) {
+    let next = { ...existing };
+    if (mentionConfig) {
+        next = applyMentionPrivateProperties(next, mentionConfig, { forInsert, masterProperties });
+    } else if (mention !== null || mentionRoleId) {
+        const clearsTargets = decodeMentionTargets(masterProperties?.reactusMentionTargets).length > 0;
+        if (forInsert) {
+            delete next.reactusMentionTargets;
+        } else {
+            next.reactusMentionTargets = clearsTargets ? '' : null;
+        }
         if (mention === false) {
             next.reactusMentionMode = 'none';
-            delete next.reactusMentionRoleId;
+            if (forInsert) delete next.reactusMentionRoleId;
+            else next.reactusMentionRoleId = null;
         } else if (mentionRoleId) {
             next.reactusMentionMode = 'role';
             next.reactusMentionRoleId = String(mentionRoleId);
         } else {
             next.reactusMentionMode = 'default';
-            delete next.reactusMentionRoleId;
+            if (forInsert) delete next.reactusMentionRoleId;
+            else next.reactusMentionRoleId = null;
         }
     }
 
@@ -111,12 +139,13 @@ export function buildPrivatePropertiesPatch(existing = {}, {
         if (!assetId) throw new Error('画像置換には新しい画像IDが必要です。');
         next.reactusAssetId = String(assetId);
     } else if (assetMode === 'remove') {
-        delete next.reactusAssetId;
+        if (forInsert) delete next.reactusAssetId;
+        else next.reactusAssetId = null;
     } else if (assetMode !== 'keep') {
         throw new Error(`Unsupported asset mode: ${assetMode}`);
     }
 
-    return next;
+    return forInsert ? sanitizePrivatePropertiesForInsert(next) : next;
 }
 
 export function hasRecurrenceEdit(values = {}) {

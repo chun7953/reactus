@@ -1,7 +1,7 @@
 // src/db/database.js
 
 import pg from 'pg';
-import config from '../config.js';
+import config, { DEFAULT_DB_POOL_MAX, parseDbPoolMax } from '../config.js';
 import { migrateDatabase } from './migrateDatabase.js';
 
 const { Pool } = pg;
@@ -11,7 +11,7 @@ const DB_CONNECT_ATTEMPTS = 3;
 const DB_RETRY_BASE_DELAY_MS = 1000;
 const LEGACY_CALENDAR_CLAIM_MIGRATION = 'calendar_claims_pre_public_v1';
 
-function createPool(connectionString, max = 5) {
+function createPool(connectionString, max = DEFAULT_DB_POOL_MAX) {
     const result = new Pool({
         connectionString,
         ssl: { rejectUnauthorized: false },
@@ -171,6 +171,7 @@ async function createTables(db) {
 export function createDatabaseManager({
     connectionString,
     migrationTargetConnectionString,
+    poolMax = DEFAULT_DB_POOL_MAX,
     createPoolFn = createPool,
     createTablesFn = createTables,
     migrateDatabaseFn = migrateDatabase,
@@ -187,12 +188,14 @@ export function createDatabaseManager({
             throw new Error('DATABASE_URL environment variable not found. Bot cannot start.');
         }
 
-        const sourcePool = createPoolFn(connectionString, 2);
+        const resolvedPoolMax = parseDbPoolMax(poolMax);
+        const isMigrating = Boolean(migrationTargetConnectionString && migrationTargetConnectionString !== connectionString);
+        const sourcePool = createPoolFn(connectionString, isMigrating ? Math.min(2, resolvedPoolMax) : resolvedPoolMax);
         let targetPool;
 
         try {
-            if (migrationTargetConnectionString && migrationTargetConnectionString !== connectionString) {
-                targetPool = createPoolFn(migrationTargetConnectionString, 5);
+            if (isMigrating) {
+                targetPool = createPoolFn(migrationTargetConnectionString, resolvedPoolMax);
                 await queryWithRetry(targetPool, 'SELECT NOW()');
                 await createTablesFn(targetPool);
 
@@ -280,6 +283,7 @@ export function createDatabaseManager({
 const databaseManager = createDatabaseManager({
     connectionString: config.database.connectionString,
     migrationTargetConnectionString: config.database.migrationTargetConnectionString,
+    poolMax: config.database.poolMax,
 });
 
 export const initializeDatabase = databaseManager.initializeDatabase;

@@ -5,6 +5,7 @@ import {
     claimFinishedGiveaway,
     completeClaimedGiveaway,
     failClaimedGiveaway,
+    pickRandomWinners,
     recoverStaleGiveawayClaims,
 } from '../src/lib/giveawayLifecycle.js';
 
@@ -65,4 +66,17 @@ test('recoverStaleGiveawayClaims retries interrupted claims after a safety windo
     assert.match(calls[0], /SET status = 'RUNNING'/);
     assert.match(calls[0], /status = 'ENDING'/);
     assert.match(calls[0], /INTERVAL '15 minutes'/);
+});
+
+test('pickRandomWinners selects unique winners via Fisher-Yates without mutating input', () => {
+    const original = ['u1', 'u2', 'u3', 'u4', 'u5'];
+    const winners = pickRandomWinners(original, 3);
+    assert.deepEqual(original, ['u1', 'u2', 'u3', 'u4', 'u5']);
+    assert.equal(winners.length, 3);
+    assert.equal(new Set(winners).size, 3);
+    assert.equal(winners.every(id => original.includes(id)), true);
+
+    assert.deepEqual(pickRandomWinners(original, 0), []);
+    assert.equal(pickRandomWinners(original, 10).length, 5);
+    assert.deepEqual(pickRandomWinners([], 2), []);
 });
