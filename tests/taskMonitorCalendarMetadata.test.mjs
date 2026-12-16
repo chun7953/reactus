@@ -21,3 +21,11 @@ test('calendar monitor uses the shared Discord mention parser for everyone and h
     assert.match(source, /parsedDescription\.mentions\.forEach/);
     assert.doesNotMatch(source, /line\.match\(\/<@&\[0-9\]/);
 });
+
+test('calendar monitor does not record expired events before confirming their route', async () => {
+    const source = await readFile(monitorPath, 'utf8');
+    const monitor = source.slice(source.indexOf('async function checkCalendarEvents'), source.indexOf('export async function checkFinishedGiveaways'));
+    assert.match(monitor, /const route = resolveCalendarRoute\(event, \[monitor\], privateProperties\);\s*if \(!route\) continue;\s*const eventEndTime = new Date\(event\.end\.dateTime \|\| event\.end\.date\);\s*if \(eventEndTime < now\) \{\s*await recordNotification\(pool, notificationKey\);/);
+    assert.ok(monitor.indexOf('if (!route) continue;') < monitor.indexOf('await recordNotification(pool, notificationKey)'));
+    assert.doesNotMatch(monitor, /DELETE FROM notified_events/);
+});

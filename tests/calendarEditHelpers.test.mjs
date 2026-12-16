@@ -8,19 +8,13 @@ import {
     hasRecurrenceEdit,
     parseGiveawayDescription,
     parseTriggeredSummary,
-    rewriteTriggeredTitle,
 } from '../src/lib/calendarEditHelpers.js';
 
-test('parses and rewrites Reactus trigger-prefixed titles', () => {
+test('parses Reactus trigger-prefixed titles', () => {
     assert.deepEqual(parseTriggeredSummary('【レイド部】今夜の予定'), {
         trigger: 'レイド部',
         title: '今夜の予定',
     });
-    assert.equal(rewriteTriggeredTitle('【レイド部】旧タイトル', '新タイトル'), '【レイド部】新タイトル');
-});
-
-test('rejects title rewriting for an unrelated calendar event', () => {
-    assert.throws(() => rewriteTriggeredTitle('普通の予定', '新タイトル'), /監視キーワード/);
 });
 
 test('parses giveaway prizes separately from message text', () => {

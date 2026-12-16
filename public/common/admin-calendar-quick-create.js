@@ -5,10 +5,6 @@ const qa = selector => [...document.querySelectorAll(selector)];
 
 function pad(value) { return String(value).padStart(2, '0'); }
 
-function dateKey(date) {
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-}
-
 function parseNaiveDateTime(value) {
   const match = String(value || '').match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/);
   if (!match) return null;
@@ -90,34 +86,10 @@ function prepareNewSchedule(targetDate) {
   notify(`${targetDate.replaceAll('-', '/')} の予定を作成します。`);
 }
 
-function currentCalendarWindow() {
-  const label = q('#monthLabel')?.textContent || '';
-  const match = label.match(/^(\d{4})年(\d{1,2})月$/);
-  if (!match) return null;
-  const year = Number(match[1]);
-  const month = Number(match[2]) - 1;
-  const first = new Date(year, month, 1);
-  return {
-    year,
-    month,
-    start: new Date(year, month, 1 - first.getDay()),
-  };
-}
-
 function bindMonthDays() {
-  const calendar = currentCalendarWindow();
-  if (!calendar) return;
-  const cells = qa('#monthGrid .month-day');
-  if (!cells.length) return;
-
-  cells.forEach((cell, index) => {
-    const day = new Date(
-      calendar.start.getFullYear(),
-      calendar.start.getMonth(),
-      calendar.start.getDate() + index,
-    );
-    const key = dateKey(day);
-    cell.dataset.reactusDate = key;
+  const cells = qa('#monthGrid .month-day[data-reactus-date]');
+  cells.forEach(cell => {
+    const key = cell.dataset.reactusDate;
 
     let button = cell.querySelector(':scope > .month-add-schedule');
     if (!button) {
@@ -137,35 +109,6 @@ function bindMonthDays() {
   });
 }
 
-function goToCurrentMonth() {
-  const calendar = currentCalendarWindow();
-  if (!calendar) return;
-  const nowParts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: 'Asia/Tokyo',
-    year: 'numeric',
-    month: '2-digit',
-  }).formatToParts(new Date());
-  const map = Object.fromEntries(nowParts.map(part => [part.type, part.value]));
-  const targetYear = Number(map.year);
-  const targetMonth = Number(map.month) - 1;
-  let difference = (targetYear - calendar.year) * 12 + (targetMonth - calendar.month);
-  const button = difference < 0 ? q('#monthPrev') : q('#monthNext');
-  difference = Math.abs(difference);
-  for (let i = 0; i < difference; i += 1) button?.click();
-}
-
-function installTodayButton() {
-  const nav = q('#monthLabel')?.closest('.month-nav');
-  if (!nav || q('#monthToday')) return;
-  const button = document.createElement('button');
-  button.id = 'monthToday';
-  button.type = 'button';
-  button.className = 'small';
-  button.textContent = '今日';
-  button.addEventListener('click', goToCurrentMonth);
-  nav.prepend(button);
-}
-
 function installStyles() {
   if (q('#quickCreateStyles')) return;
   const style = document.createElement('style');
@@ -180,7 +123,6 @@ function installStyles() {
 }
 
 function refreshBindings() {
-  installTodayButton();
   bindMonthDays();
 }
 

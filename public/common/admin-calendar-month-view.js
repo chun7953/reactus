@@ -217,7 +217,6 @@ function eventNode(event, extraClass = '', selectedKey = '') {
   const startsToday = !selectedKey || monthDateKey(event.start) === selectedKey;
   const prefix = startsToday ? monthTime(event.start) : '継続';
   node.textContent = `${prefix} ${cleanEventTitle(event)}`.trim();
-  node.dataset.reactusHoverReady = '1';
   node.dataset.reactusEventId = String(event.id || '');
   node.dataset.reactusCalendarId = String(event.calendarId || '');
   node.dataset.reactusEventStart = String(event.start || '');
@@ -377,21 +376,22 @@ async function loadOwnedMonth({ quiet = false, forceRefresh = false } = {}) {
   }
 }
 
-function replaceNavButton(id, delta) {
-  const current = mq(id);
-  if (!current || current.dataset.reactusMonthNav === '1') return;
-  const replacement = current.cloneNode(true);
-  replacement.dataset.reactusMonthNav = '1';
-  current.replaceWith(replacement);
-  replacement.addEventListener('click', () => {
-    monthState.month = new Date(
-      monthState.month.getFullYear(),
-      monthState.month.getMonth() + delta,
-      1,
-    );
-    hideMonthTooltip();
-    void loadOwnedMonth();
+function navigateToMonth(month) {
+  if (sameMonth(monthState.month, month)) return;
+  monthState.month = month;
+  hideMonthTooltip();
+  void loadOwnedMonth();
+}
+
+function bindNavButton(id, delta) {
+  mq(id)?.addEventListener('click', () => {
+    navigateToMonth(new Date(monthState.month.getFullYear(), monthState.month.getMonth() + delta, 1));
   });
+}
+
+function goToCurrentMonth() {
+  const [year, month] = monthDateKey(new Date()).split('-').map(Number);
+  navigateToMonth(new Date(year, month - 1, 1));
 }
 
 function installMonthStyles() {
@@ -426,8 +426,9 @@ function installOwnedMonth() {
   grid.dataset.reactusOwnedMonth = '1';
 
   installMonthStyles();
-  replaceNavButton('#monthPrev', -1);
-  replaceNavButton('#monthNext', 1);
+  bindNavButton('#monthPrev', -1);
+  bindNavButton('#monthNext', 1);
+  mq('#monthToday')?.addEventListener('click', goToCurrentMonth);
 
   document.querySelector('#refreshEvents')?.addEventListener('click', () => void loadOwnedMonth({ forceRefresh: true }));
   document.addEventListener('reactus:schedules-mutated', () => {

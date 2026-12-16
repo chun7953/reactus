@@ -31,6 +31,23 @@ test('month consumers reconnect from the explicit render lifecycle after month n
   await expect(page.locator('#monthLabel')).toHaveText('2026年9月');
   await expect(page.locator('#monthGrid .month-day')).toHaveCount(42);
 
+  // The Today shortcut must jump directly, rather than issuing a request per month.
+  await page.locator('#monthNext').click();
+  await expect(page.locator('#monthGrid .month-day')).toHaveCount(42);
+  await page.locator('#monthNext').click();
+  await expect(page.locator('#monthLabel')).toHaveText('2026年11月');
+  await expect(page.locator('#monthGrid .month-day')).toHaveCount(42);
+  const requests = [];
+  const countMonthRequest = request => {
+    if (new URL(request.url()).pathname === '/api/admin/events') requests.push(request.url());
+  };
+  page.on('request', countMonthRequest);
+  await page.locator('#monthToday').click();
+  await expect(page.locator('#monthLabel')).toHaveText('2026年9月');
+  await expect(page.locator('#monthGrid .month-add-schedule')).toHaveCount(42);
+  page.off('request', countMonthRequest);
+  expect(requests).toHaveLength(1);
+
   await expect(page.locator('#monthGrid .month-add-schedule')).toHaveCount(42);
 
   const day9 = page.locator('[data-reactus-date="2026-09-09"]');

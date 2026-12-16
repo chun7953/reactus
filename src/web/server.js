@@ -48,16 +48,18 @@ function safeStaticPath(root, requestPath) {
 
 function staticCacheControl(filePath) {
     const base = path.basename(filePath || '');
-    if (filePath?.endsWith('.html') || base.startsWith('admin')) return 'no-store';
+    if (filePath?.endsWith('.html')) return 'no-store';
+    if (base.startsWith('admin')) return 'no-cache';
     return 'public, max-age=300';
 }
 
-function versionAdminHtml(content, filePath) {
+async function versionAdminHtml(content, filePath) {
     if (path.basename(filePath || '') !== 'admin.html') return content;
 
     const assetQuery = `?v=${adminAssetVersion}`;
     const adminRoot = path.dirname(filePath);
-    const hasBundle = fs.existsSync(path.join(adminRoot, 'admin.bundle.js'));
+    const hasBundle = await fs.promises.access(path.join(adminRoot, 'admin.bundle.js'))
+        .then(() => true, () => false);
     const noScript = '<noscript><style>#startupShell{display:none!important}#loginRequired{display:block!important}</style><section class="panel"><h2>JavaScriptを有効にしてください</h2><p>Reactus管理画面の利用にはJavaScriptが必要です。</p></section></noscript>';
     const enhancementSrc = hasBundle
         ? `/admin-enhancements.bundle.js${assetQuery}`
@@ -82,29 +84,57 @@ function versionAdminHtml(content, filePath) {
     return Buffer.from(html, 'utf8');
 }
 
-function serveFile(req, res, filePath, contentType) {
+async function serveFile(req, res, filePath, contentType) {
     if (!filePath) {
         res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
         res.end('Not Found');
         return;
     }
 
-    fs.readFile(filePath, (error, content) => {
-        if (error) {
-            const statusCode = error.code === 'ENOENT' ? 404 : 500;
-            res.writeHead(statusCode, { 'Content-Type': 'text/plain; charset=utf-8' });
-            res.end(statusCode === 404 ? 'Not Found' : 'Server Error');
+    const file = await fs.promises.open(filePath, 'r').catch(error => {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') return null;
+        throw error;
+    });
+    if (!file) {
+        res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+        res.end('Not Found');
+        return;
+    }
+
+    try {
+        const stat = await file.stat();
+        if (!stat.isFile()) {
+            res.writeHead(404, { 'Content-Type': 'text/plain; charset=utf-8' });
+            res.end('Not Found');
             return;
         }
-
-        res.writeHead(200, {
+        const cacheControl = staticCacheControl(filePath);
+        const headers = {
             'Content-Type': contentType,
-            'Cache-Control': staticCacheControl(filePath),
+            'Cache-Control': cacheControl,
             'X-Content-Type-Options': 'nosniff',
-        });
-        const payload = versionAdminHtml(content, filePath);
-        res.end(req.method === 'HEAD' ? undefined : payload);
-    });
+        };
+        // The image/boot version keeps validators from crossing deployments.
+        // Weak validators are sufficient for GET/HEAD revalidation.
+        if (cacheControl !== 'no-store') {
+            const etag = `W/"${adminAssetVersion}-${stat.size}-${stat.mtimeMs}-${stat.ino}"`;
+            headers.ETag = etag;
+            const validators = String(req.headers['if-none-match'] || '').split(',').map(value => value.trim());
+            if (validators.some(value => value === '*' || value === etag || value === etag.slice(2))) {
+                res.writeHead(304, headers);
+                res.end();
+                return;
+            }
+        }
+        // HEAD and matching conditional requests must not load file contents.
+        const payload = req.method === 'HEAD'
+            ? undefined
+            : await versionAdminHtml(await file.readFile(), filePath);
+        res.writeHead(200, headers);
+        res.end(payload);
+    } finally {
+        await file.close();
+    }
 }
 
 function getContentType(filePath) {
@@ -152,18 +182,18 @@ export function createWebServer({
             }
 
             if (pathname === '/') {
-                serveFile(req, res, path.join(staticRoot, 'index.html'), 'text/html; charset=utf-8');
+                await serveFile(req, res, path.join(staticRoot, 'index.html'), 'text/html; charset=utf-8');
             } else if (pathname === '/admin' || pathname === '/admin/') {
-                serveFile(req, res, path.join(staticRoot, 'admin.html'), 'text/html; charset=utf-8');
+                await serveFile(req, res, path.join(staticRoot, 'admin.html'), 'text/html; charset=utf-8');
             } else if (['/admin.css', '/admin.js', '/admin-entry.js', '/admin-enhancements-entry.js', '/admin-polyfills.js', '/admin.bundle.js', '/admin-enhancements.bundle.js'].includes(pathname)) {
                 const filePath = safeStaticPath(staticRoot, pathname);
-                serveFile(req, res, filePath, getContentType(filePath || ''));
+                await serveFile(req, res, filePath, getContentType(filePath || ''));
             } else if (pathname.startsWith('/common/') || pathname.startsWith('/images/')) {
                 const filePath = safeStaticPath(staticRoot, pathname);
-                serveFile(req, res, filePath, getContentType(filePath || ''));
+                await serveFile(req, res, filePath, getContentType(filePath || ''));
             } else if (publicRootFiles.has(pathname)) {
                 const filePath = safeStaticPath(staticRoot, pathname);
-                serveFile(req, res, filePath, getContentType(filePath || ''));
+                await serveFile(req, res, filePath, getContentType(filePath || ''));
             } else if (pathname === '/interactions') {
                 res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
                 res.end(req.method === 'HEAD' ? undefined : 'Reactus bot is running. This window can be closed.');

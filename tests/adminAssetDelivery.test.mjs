@@ -18,7 +18,7 @@ async function listen(server) {
   return `http://127.0.0.1:${server.address().port}`;
 }
 
-test('production web server serves unbundled admin HTML and versioned ESM assets with no-store headers', async (t) => {
+test('production web server serves unbundled admin HTML and versioned ESM assets with revalidation headers', async (t) => {
   const server = createWebServer();
   t.after(() => closeHttpServer(server));
   const baseUrl = await listen(server);
@@ -48,8 +48,9 @@ test('production web server serves unbundled admin HTML and versioned ESM assets
     const asset = await fetch(`${baseUrl}${assetPath}`);
     assert.equal(asset.status, 200, assetPath);
     assert.equal(asset.headers.get('content-type'), expectedType, assetPath);
-    assert.equal(asset.headers.get('cache-control'), 'no-store', assetPath);
+    assert.equal(asset.headers.get('cache-control'), 'no-cache', assetPath);
     assert.equal(asset.headers.get('x-content-type-options'), 'nosniff', assetPath);
+    assert.ok(asset.headers.get('etag'), assetPath);
   }
 });
 
@@ -85,8 +86,9 @@ test('production web server switches /admin to classic IIFE bundles when esbuild
     const response = await fetch(`${baseUrl}${bundlePath}`);
     assert.equal(response.status, 200, bundlePath);
     assert.equal(response.headers.get('content-type'), 'application/javascript; charset=utf-8', bundlePath);
-    assert.equal(response.headers.get('cache-control'), 'no-store', bundlePath);
+    assert.equal(response.headers.get('cache-control'), 'no-cache', bundlePath);
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff', bundlePath);
+    assert.ok(response.headers.get('etag'), bundlePath);
     assert.match(await response.text(), new RegExp(expectedText), bundlePath);
   }
 });

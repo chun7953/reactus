@@ -100,9 +100,20 @@ export const get = {
         const res = await db.query("SELECT * FROM giveaways WHERE guild_id = $1 AND status = 'RUNNING'", [guildId]);
         return res.rows || [];
     },
-    allActiveGiveaways: async () => {
+    dueGiveaways: async (now) => {
         const db = await getDBPool();
-        const res = await db.query("SELECT * FROM giveaways WHERE status = 'RUNNING'");
+        const res = await db.query(
+            "SELECT message_id, end_time FROM giveaways WHERE status = 'RUNNING' AND end_time <= $1",
+            [now],
+        );
+        return res.rows || [];
+    },
+    giveawaysForValidation: async (now) => {
+        const db = await getDBPool();
+        const res = await db.query(
+            "SELECT message_id, channel_id, validation_fails FROM giveaways WHERE status = 'RUNNING' AND end_time > $1",
+            [now],
+        );
         return res.rows || [];
     },
     scheduledGiveaways: async (guildId) => {
@@ -110,9 +121,12 @@ export const get = {
         const res = await db.query('SELECT * FROM scheduled_giveaways WHERE guild_id = $1', [guildId]);
         return res.rows || [];
     },
-    allScheduledGiveaways: async () => {
+    dueScheduledGiveaways: async (now) => {
         const db = await getDBPool();
-        const res = await db.query('SELECT * FROM scheduled_giveaways');
+        const res = await db.query(
+            'SELECT id, guild_id, prize, winner_count, giveaway_channel_id, start_time, duration_hours, end_time FROM scheduled_giveaways WHERE start_time <= $1 OR start_time IS NULL',
+            [now],
+        );
         return res.rows || [];
     },
 };

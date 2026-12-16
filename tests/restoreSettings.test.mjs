@@ -128,3 +128,29 @@ test('restoreGuildSettings validates sheet rows before checking claims or acquir
     assert.deepEqual(pool.claimQueries, []);
     assert.deepEqual(pool.queries, []);
 });
+test('restore batches writes, preserves last-wins upserts and parameterizes role arrays', async () => {
+    const pool = createPool();
+    const data = {
+        ...rawData,
+        reactions: Array.from({ length: 205 }, (_, index) => ['sheet-guild', 'channel-1', '👍', 'keyword-' + index]),
+        announcements: [
+            ['sheet-guild', 'channel-2', 'first'],
+            ['sheet-guild', 'channel-2', 'last'],
+        ],
+        guildConfigs: [
+            ['sheet-guild', 'calendar-1', 'role-1'],
+            ['sheet-guild', 'main-calendar', 'role-2,role-3'],
+        ],
+    };
+    const counts = await restoreGuildSettings(pool, 'current-guild', data);
+    const inserts = pool.queries.filter(({ sql }) => sql.startsWith('INSERT INTO'));
+    const reactionInserts = inserts.filter(({ sql }) => sql.startsWith('INSERT INTO reactions'));
+    assert.deepEqual(reactionInserts.map(({ values }) => values.length), [400, 400, 20]);
+    assert.match(reactionInserts[0].sql, /\(\$397, \$398, \$399, \$400\)$/);
+    assert.deepEqual(inserts.find(({ sql }) => sql.startsWith('INSERT INTO announcements')).values,
+        ['current-guild', 'channel-2', 'last']);
+    assert.deepEqual(inserts.find(({ sql }) => sql.startsWith('INSERT INTO guild_configs')).values,
+        ['current-guild', 'main-calendar', ['role-2', 'role-3']]);
+    assert.deepEqual(counts, { reactions: 205, announces: 2, monitors: 1, configs: 2 });
+    assert.equal(pool.queries.at(-1).sql, 'COMMIT');
+});

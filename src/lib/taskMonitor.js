@@ -86,7 +86,6 @@ async function checkCalendarEvents(client) {
         const { auth } = await initializeSheetsAPI();
         const calendar = google.calendar({ version: 'v3', auth });
         const pool = await getDBPool();
-        await pool.query("DELETE FROM notified_events WHERE notified_at < NOW() - INTERVAL '14 days'");
         const now = new Date();
         // Keep recently started events in scope long enough to reconcile an interrupted
         // prize batch after a restart and a temporarily active delivery claim.
@@ -104,21 +103,15 @@ async function checkCalendarEvents(client) {
         for (const monitor of monitors) {
             try {
                 const events = await listCalendarEvents(monitor.calendar_id);
-                if (!events.data.items) continue;
+                if (events.length === 0) continue;
 
                 const recorded = await loadRecordedNotifications(
                     pool,
-                    events.data.items.flatMap(event => [event.id, buildCalendarNotificationKey(monitor, event.id)]),
+                    events.flatMap(event => [event.id, buildCalendarNotificationKey(monitor, event.id)]),
                 );
-                for (const event of events.data.items) {
+                for (const event of events) {
                     const notificationKey = buildCalendarNotificationKey(monitor, event.id);
                     if (recorded.has(event.id) || recorded.has(notificationKey)) continue;
-
-                    const eventEndTime = new Date(event.end.dateTime || event.end.date);
-                    if (eventEndTime < now) {
-                        await recordNotification(pool, notificationKey);
-                        continue;
-                    }
 
                     const privateProperties = await resolveCalendarEventPrivateProperties(
                         calendar,
@@ -128,6 +121,12 @@ async function checkCalendarEvents(client) {
                     );
                     const route = resolveCalendarRoute(event, [monitor], privateProperties);
                     if (!route) continue;
+
+                    const eventEndTime = new Date(event.end.dateTime || event.end.date);
+                    if (eventEndTime < now) {
+                        await recordNotification(pool, notificationKey);
+                        continue;
+                    }
 
                     // The wider scan window exists only to recover batches
                     // already started before an interruption. New posts still
@@ -371,8 +370,8 @@ export async function checkFinishedGiveaways(client, activeGiveaways, now = new 
 
 async function checkScheduledGiveaways(client) {
     const now = new Date();
-    const scheduledGiveaways = await get.allScheduledGiveaways();
-    const dueGiveaways = scheduledGiveaways.filter(g => new Date(g.start_time) <= now);
+    const dueGiveaways = await get.dueScheduledGiveaways(now);
+    if (dueGiveaways.length === 0) return;
     const pool = await getDBPool();
 
     for (const scheduled of dueGiveaways) {
@@ -498,8 +497,8 @@ async function runHighFrequencyTasks(client) {
     try {
         await recoverInterruptedGiveaways();
         const now = new Date();
-        const activeGiveaways = await get.allActiveGiveaways();
-        await checkFinishedGiveaways(client, activeGiveaways, now);
+        const dueGiveaways = await get.dueGiveaways(now);
+        await checkFinishedGiveaways(client, dueGiveaways, now);
         await checkScheduledGiveaways(client);
     } catch (error) { console.error('[TaskMonitor] 高頻度タスクループ中にエラー:', error); }
 }
@@ -507,8 +506,8 @@ async function runHighFrequencyTasks(client) {
 // Validation is housekeeping, not a prerequisite for timely draw/start.
 async function runGiveawayValidation(client) {
     const now = new Date();
-    const activeGiveaways = await get.allActiveGiveaways();
-    await validateActiveGiveaways(client, activeGiveaways.filter(g => new Date(g.end_time) > now));
+    const activeGiveaways = await get.giveawaysForValidation(now);
+    await validateActiveGiveaways(client, activeGiveaways);
 }
 
 async function runLowFrequencyTasks(client) {
@@ -520,7 +519,7 @@ async function runLowFrequencyTasks(client) {
 export async function cleanupExpiredJournals({ getPool = getDBPool, logger = console } = {}) {
     const pool = await getPool();
     try {
-        const [deliveryResult, tokenResult, sessionResult] = await Promise.all([
+        const [deliveryResult, tokenResult, sessionResult, notificationResult] = await Promise.all([
             pool.query(
                 `DELETE FROM calendar_giveaway_posts
                  WHERE status = 'POSTED'
@@ -534,11 +533,13 @@ export async function cleanupExpiredJournals({ getPool = getDBPool, logger = con
             ),
             pool.query('DELETE FROM web_admin_login_tokens WHERE expires_at < NOW()'),
             pool.query('DELETE FROM web_admin_sessions WHERE expires_at < NOW()'),
+            pool.query("DELETE FROM notified_events WHERE notified_at < NOW() - INTERVAL '14 days'"),
         ]);
-        const pruned = (deliveryResult.rowCount || 0) + (tokenResult.rowCount || 0) + (sessionResult.rowCount || 0);
+        const pruned = (deliveryResult.rowCount || 0) + (tokenResult.rowCount || 0)
+            + (sessionResult.rowCount || 0) + (notificationResult.rowCount || 0);
         if (pruned > 0) {
             logger.log(
-                `[TaskMonitor] 期限切れレコードを整理しました (delivery=${deliveryResult.rowCount || 0}, loginTokens=${tokenResult.rowCount || 0}, sessions=${sessionResult.rowCount || 0})。`,
+                `[TaskMonitor] 期限切れレコードを整理しました (delivery=${deliveryResult.rowCount || 0}, loginTokens=${tokenResult.rowCount || 0}, sessions=${sessionResult.rowCount || 0}, notifications=${notificationResult.rowCount || 0})。`,
             );
         }
     } catch (error) {

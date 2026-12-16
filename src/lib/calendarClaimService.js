@@ -194,4 +194,4 @@ export async function revokeCalendarClaimsForGuild(guildId, { db: suppliedDb } =
     return Number(result.rowCount || 0);
 }
 
-export { CHALLENGE_PREFIX, CHALLENGE_TTL_MS, normalizeCalendarId as normalizeClaimCalendarId };
+export { CHALLENGE_PREFIX, CHALLENGE_TTL_MS };

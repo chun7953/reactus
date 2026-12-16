@@ -10,19 +10,6 @@
     };
   }
 
-  if (!Array.prototype.flatMap) {
-    Array.prototype.flatMap = function (callback, thisArg) {
-      var result = [];
-      for (var i = 0; i < this.length; i += 1) {
-        if (!(i in this)) continue;
-        var value = callback.call(thisArg, this[i], i, this);
-        if (Array.isArray(value)) result.push.apply(result, value);
-        else result.push(value);
-      }
-      return result;
-    };
-  }
-
   if (!String.prototype.replaceAll) {
     String.prototype.replaceAll = function (search, replacement) {
       if (search instanceof RegExp) {
