@@ -112,18 +112,18 @@ test('createAtomicSheetUpdateRequests replaces every sheet in one request list',
 });
 
 test('writeBackupAtomically creates missing sheets before one atomic content update', async () => {
-    const getResponses = [
-        { data: { sheets: [{ properties: { title: 'A', sheetId: 10 } }] } },
-        { data: { sheets: [
-            { properties: { title: 'A', sheetId: 10 } },
-            { properties: { title: 'B', sheetId: 20 } },
-        ] } },
-    ];
+    let getCalls = 0;
     const batchUpdates = [];
     const sheets = {
         spreadsheets: {
-            async get() { return getResponses.shift(); },
-            async batchUpdate(request) { batchUpdates.push(request); },
+            async get() {
+                getCalls += 1;
+                return { data: { sheets: [{ properties: { title: 'A', sheetId: 10 } }] } };
+            },
+            async batchUpdate(request) {
+                batchUpdates.push(request);
+                return { data: { replies: [{ addSheet: { properties: { title: 'B', sheetId: 20 } } }] } };
+            },
         },
     };
     const backupSheets = [
@@ -133,6 +133,7 @@ test('writeBackupAtomically creates missing sheets before one atomic content upd
 
     await writeBackupAtomically(sheets, 'auth', 'spreadsheet', backupSheets);
 
+    assert.equal(getCalls, 1);
     assert.equal(batchUpdates.length, 2);
     assert.deepEqual(batchUpdates[0].requestBody.requests, [
         { addSheet: { properties: { title: 'B' } } },
@@ -141,4 +142,16 @@ test('writeBackupAtomically creates missing sheets before one atomic content upd
         batchUpdates[1].requestBody.requests.map(request => request.updateCells.range.sheetId),
         [10, 20],
     );
+});
+
+test('writeBackupAtomically rejects incomplete creation replies before writing content', async () => {
+    let writes = 0;
+    const sheets = { spreadsheets: {
+        async get() { return { data: { sheets: [] } }; },
+        async batchUpdate() { writes += 1; return { data: { replies: [] } }; },
+    } };
+    await assert.rejects(writeBackupAtomically(sheets, 'auth', 'spreadsheet', [
+        { sheetName: 'B', values: [['header']] },
+    ]), /Missing created sheet ID for B/);
+    assert.equal(writes, 1);
 });
