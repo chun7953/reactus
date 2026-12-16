@@ -108,7 +108,7 @@ test('E2E fixture server reuses production createWebServer routes and serves adm
     assert.deepEqual(await del.json(), { ok: true });
 });
 
-test('static admin assets revalidate without caching HTML or authenticated API responses', async (t) => {
+test('static admin assets revalidate without caching HTML or readiness responses', async (t) => {
     const staticRoot = await mkdtemp(path.join(tmpdir(), 'reactus-static-'));
     await writeFile(path.join(staticRoot, 'admin.css'), 'body { color: red; }');
     await writeFile(path.join(staticRoot, 'admin.html'), '<head></head><body></body>');
@@ -128,6 +128,8 @@ test('static admin assets revalidate without caching HTML or authenticated API r
     const unchanged = await fetch(url, { headers: { 'If-None-Match': etag } });
     assert.equal(unchanged.status, 304);
     assert.equal(await unchanged.text(), '');
+    const strongValidator = await fetch(url, { headers: { 'If-None-Match': etag.slice(2) } });
+    assert.equal(strongValidator.status, 304);
     const head = await fetch(url, { method: 'HEAD' });
     assert.equal(head.status, 200);
     assert.equal(head.headers.get('etag'), etag);

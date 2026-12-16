@@ -120,7 +120,7 @@ async function serveFile(req, res, filePath, contentType) {
             const etag = `W/"${adminAssetVersion}-${stat.size}-${stat.mtimeMs}-${stat.ino}"`;
             headers.ETag = etag;
             const validators = String(req.headers['if-none-match'] || '').split(',').map(value => value.trim());
-            if (validators.some(value => value === '*' || value.replace(/^W\\//, '') === etag.slice(2))) {
+            if (validators.some(value => value === '*' || value === etag || value === etag.slice(2))) {
                 res.writeHead(304, headers);
                 res.end();
                 return;
