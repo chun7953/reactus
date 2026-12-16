@@ -16,7 +16,7 @@ test('bundled and unbundled admin use the same canonical entry graph', async () 
     readFile(entryPath, 'utf8'),
   ]);
 
-  assert.match(server, /fs\.existsSync\(path\.join\(adminRoot, 'admin\.bundle\.js'\)\)/);
+  assert.match(server, /fs\.promises\.access\(path\.join\(adminRoot, 'admin\.bundle\.js'\)\)/);
   assert.match(server, /<script src="\/admin\.bundle\.js/);
   assert.match(server, /admin-enhancements\.bundle\.js/);
   assert.match(server, /admin-enhancements-entry\.js/);
