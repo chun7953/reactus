@@ -34,10 +34,12 @@ test('bundled and unbundled admin use the same canonical entry graph', async () 
 });
 
 test('production image splits bootstrap-critical admin code from heavy UI enhancements', async () => {
-  const [entry, enhancements, docker] = await Promise.all([
+  const [entry, enhancements, docker, pkg, workflow] = await Promise.all([
     readFile(entryPath, 'utf8'),
     readFile(enhancementsEntryPath, 'utf8'),
     readFile(dockerPath, 'utf8'),
+    readFile(new URL('../package.json', import.meta.url), 'utf8'),
+    readFile(new URL('../.github/workflows/admin-e2e.yml', import.meta.url), 'utf8'),
   ]);
 
   assert.match(entry, /admin-polyfills\.js/);
@@ -50,10 +52,17 @@ test('production image splits bootstrap-critical admin code from heavy UI enhanc
   assert.match(enhancements, /admin-tools\.js/);
   assert.match(enhancements, /admin-enhancement-modules\.js/);
 
-  assert.match(docker, /esbuild@0\.25\.9/);
-  assert.match(docker, /--target=chrome55/);
-  assert.match(docker, /--outfile=public\/admin\.bundle\.js/);
-  assert.match(docker, /--outfile=public\/admin-enhancements\.bundle\.js/);
+  const build = JSON.parse(pkg).scripts['build:admin'];
+  assert.match(build, /esbuild@0\.25\.9/);
+  assert.match(build, /--target=chrome55/);
+  assert.match(build, /admin=public\/admin-entry\.js/);
+  assert.match(build, /admin-enhancements=public\/admin-enhancements-entry\.js/);
+  assert.match(build, /--outdir=public --out-extension:\.js=\.bundle\.js/);
+  assert.match(docker, /FROM runtime-deps AS admin-build/);
+  assert.match(docker, /RUN npm run build:admin/);
+  assert.match(docker, /COPY --from=admin-build \/app\/public\/admin\.bundle\.js/);
+  assert.match(docker, /COPY --from=admin-build \/app\/public\/admin-enhancements\.bundle\.js/);
+  assert.match(workflow, /run: npm run build:admin/);
 });
 
 test('bundled compatibility path polyfills helpers used by admin modules', async () => {
