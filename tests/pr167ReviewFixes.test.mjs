@@ -864,4 +864,5 @@ test('#5 cleanupExpiredJournals only deletes resolved POSTED journals and protec
     assert.match(deliveryCleanup, /INTERVAL '30 days'/);
     assert.match(deliveryCleanup, /NOT EXISTS[\s\S]*FROM giveaways[\s\S]*status\s*=\s*'ENDING'/);
     assert.equal(giveawayResultNotificationKey('msg-99'), 'giveaway-result:msg-99');
+    assert.ok(executedSql.some(sql => sql === "DELETE FROM notified_events WHERE notified_at < NOW() - INTERVAL '14 days'"));
 });

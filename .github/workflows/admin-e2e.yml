@@ -38,17 +38,7 @@ jobs:
         run: ./node_modules/.bin/playwright install --with-deps chromium
 
       - name: Build production admin bundles
-        run: |
-          npx --yes esbuild@0.25.9 public/admin-entry.js \
-            --bundle \
-            --format=iife \
-            --target=chrome55 \
-            --outfile=public/admin.bundle.js
-          npx --yes esbuild@0.25.9 public/admin-enhancements-entry.js \
-            --bundle \
-            --format=iife \
-            --target=chrome55 \
-            --outfile=public/admin-enhancements.bundle.js
+        run: npm run build:admin
 
       - name: Run admin browser tests
         run: ./node_modules/.bin/playwright test --config=playwright.config.mjs

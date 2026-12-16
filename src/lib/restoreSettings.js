@@ -85,48 +85,43 @@ async function assertRestoredCalendarsAreVerified(pool, guildId, data) {
     throw error;
 }
 
+const RESTORE_BATCH_ROWS = 100;
+
+// Table and column names are fixed by the callers. All spreadsheet values stay
+// parameterized, including PostgreSQL text[] role values.
+async function insertRows(client, table, columns, rows, conflict = '') {
+    for (let offset = 0; offset < rows.length; offset += RESTORE_BATCH_ROWS) {
+        const batch = rows.slice(offset, offset + RESTORE_BATCH_ROWS);
+        const placeholders = batch.map((row, index) => (
+            '(' + row.map((_, column) => '$' + (index * columns.length + column + 1)).join(', ') + ')'
+        )).join(', ');
+        await client.query(
+            `INSERT INTO ${table} (${columns.join(', ')}) VALUES ${placeholders}${conflict}`,
+            batch.flat(),
+        );
+    }
+}
+
 async function replaceGuildSettings(client, guildId, data) {
     await client.query('DELETE FROM reactions WHERE guild_id = $1', [guildId]);
-    for (const row of data.reactions) {
-        await client.query(
-            'INSERT INTO reactions (guild_id, channel_id, emojis, trigger) VALUES ($1, $2, $3, $4)',
-            row,
-        );
-    }
+    await insertRows(client, 'reactions', ['guild_id', 'channel_id', 'emojis', 'trigger'], data.reactions);
 
     await client.query('DELETE FROM announcements WHERE guild_id = $1', [guildId]);
-    for (const row of data.announcements) {
-        await client.query(
-            `INSERT INTO announcements (guild_id, channel_id, message)
-             VALUES ($1, $2, $3)
-             ON CONFLICT (guild_id, channel_id)
-             DO UPDATE SET message = EXCLUDED.message`,
-            row,
-        );
-    }
+    // The old sequential upsert kept the last row for each channel. A multi-row
+    // upsert cannot update the same key twice, so preserve that result explicitly.
+    const announcements = [...new Map(data.announcements.map(row => [String(row[1]), row])).values()];
+    await insertRows(client, 'announcements', ['guild_id', 'channel_id', 'message'], announcements,
+        ' ON CONFLICT (guild_id, channel_id) DO UPDATE SET message = EXCLUDED.message');
 
     await client.query('DELETE FROM calendar_monitors WHERE guild_id = $1', [guildId]);
-    for (const row of data.calendarMonitors) {
-        await client.query(
-            `INSERT INTO calendar_monitors
-                (guild_id, channel_id, calendar_id, trigger_keyword, mention_role)
-             VALUES ($1, $2, $3, $4, $5)`,
-            row,
-        );
-    }
+    await insertRows(client, 'calendar_monitors',
+        ['guild_id', 'channel_id', 'calendar_id', 'trigger_keyword', 'mention_role'], data.calendarMonitors);
 
     await client.query('DELETE FROM guild_configs WHERE guild_id = $1', [guildId]);
-    for (const row of data.guildConfigs) {
-        await client.query(
-            `INSERT INTO guild_configs (guild_id, main_calendar_id, giveaway_manager_roles)
-             VALUES ($1, $2, $3)
-             ON CONFLICT (guild_id)
-             DO UPDATE SET
-                main_calendar_id = EXCLUDED.main_calendar_id,
-                giveaway_manager_roles = EXCLUDED.giveaway_manager_roles`,
-            row,
-        );
-    }
+    // At most one row per guild; retain the last-row-wins result of the old upserts.
+    await insertRows(client, 'guild_configs', ['guild_id', 'main_calendar_id', 'giveaway_manager_roles'],
+        data.guildConfigs.slice(-1),
+        ' ON CONFLICT (guild_id) DO UPDATE SET main_calendar_id = EXCLUDED.main_calendar_id, giveaway_manager_roles = EXCLUDED.giveaway_manager_roles');
 }
 
 export async function restoreGuildSettings(pool, guildId, rawData) {

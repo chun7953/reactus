@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 
 import { closeHttpServer } from '../src/lib/gracefulShutdown.js';
 import { createWebServer } from '../src/web/server.js';
@@ -103,4 +106,46 @@ test('E2E fixture server reuses production createWebServer routes and serves adm
     });
     assert.equal(del.status, 200);
     assert.deepEqual(await del.json(), { ok: true });
+});
+
+test('static admin assets revalidate without caching HTML or readiness responses', async (t) => {
+    const staticRoot = await mkdtemp(path.join(tmpdir(), 'reactus-static-'));
+    await writeFile(path.join(staticRoot, 'admin.css'), 'body { color: red; }');
+    await writeFile(path.join(staticRoot, 'admin.html'), '<head></head><body></body>');
+    const server = createWebServer({ staticRoot, adminHandler: async () => false });
+    t.after(async () => {
+        await closeHttpServer(server);
+        await rm(staticRoot, { recursive: true, force: true });
+    });
+    const baseUrl = await listen(server);
+    const url = baseUrl + '/admin.css';
+    const first = await fetch(url);
+    assert.equal(first.status, 200);
+    assert.equal(first.headers.get('cache-control'), 'no-cache');
+    const etag = first.headers.get('etag');
+    assert.ok(etag);
+    assert.equal(await first.text(), 'body { color: red; }');
+    const unchanged = await fetch(url, { headers: { 'If-None-Match': etag } });
+    assert.equal(unchanged.status, 304);
+    assert.equal(await unchanged.text(), '');
+    const strongValidator = await fetch(url, { headers: { 'If-None-Match': etag.slice(2) } });
+    assert.equal(strongValidator.status, 304);
+    const head = await fetch(url, { method: 'HEAD' });
+    assert.equal(head.status, 200);
+    assert.equal(head.headers.get('etag'), etag);
+    assert.equal(await head.text(), '');
+    await writeFile(path.join(staticRoot, 'admin.css'), 'body { color: green; }');
+    const changed = await fetch(url, { headers: { 'If-None-Match': etag } });
+    assert.equal(changed.status, 200);
+    assert.notEqual(changed.headers.get('etag'), etag);
+    assert.equal(await changed.text(), 'body { color: green; }');
+    const html = await fetch(baseUrl + '/admin', { headers: { 'If-None-Match': '*' } });
+    assert.equal(html.status, 200);
+    assert.equal(html.headers.get('cache-control'), 'no-store');
+    assert.equal(html.headers.get('etag'), null);
+    await html.text();
+    const ready = await fetch(baseUrl + '/readyz');
+    assert.equal(ready.headers.get('cache-control'), 'no-store');
+    assert.equal(ready.headers.get('etag'), null);
+    await ready.text();
 });

@@ -9,15 +9,6 @@ export function parseTriggeredSummary(summary = '') {
     return { trigger: match[1].trim(), title: match[2].trim() };
 }
 
-export function rewriteTriggeredTitle(summary, title) {
-    if (title === null || title === undefined) return String(summary || '');
-    const { trigger } = parseTriggeredSummary(summary);
-    if (!trigger) throw new Error('この予定にはReactusの監視キーワードがありません。');
-    const cleaned = String(title).trim();
-    if (!cleaned) throw new Error('タイトルを空にはできません。');
-    return `【${trigger}】${cleaned}`;
-}
-
 export function parseGiveawayDescription(description = '') {
     const prizes = [];
     const messageLines = [];

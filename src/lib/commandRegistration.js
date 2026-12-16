@@ -1,5 +1,5 @@
 import { REST } from '@discordjs/rest';
-import { Routes } from 'discord-api-types/v9';
+import { Routes } from 'discord-api-types/v10';
 import config from '../config.js';
 
 let registration = { state: 'not_started', expectedCount: 0, registeredCount: null, missingCommands: [], errorCode: null, checkedAt: null };

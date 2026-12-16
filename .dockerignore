@@ -14,3 +14,11 @@ generateRefreshToken.js
 # データフォルダ（機密情報や生成データを含む場合）
 /data/
 backup.sql
+
+# Git履歴・CI設定・生成済み成果物をビルドコンテキストへ含めない。
+/.git/
+/.github/
+/test-results/
+/playwright-report/
+/public/admin.bundle.js
+/public/admin-enhancements.bundle.js

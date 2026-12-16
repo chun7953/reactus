@@ -44,6 +44,7 @@ function installCalendarShell() {
     <div class="month-head">
       <h2>カレンダー</h2>
       <div class="month-nav">
+        <button id="monthToday" class="small" type="button">今日</button>
         <button id="monthPrev" class="small" type="button" aria-label="前の月">←</button>
         <strong id="monthLabel"></strong>
         <button id="monthNext" class="small" type="button" aria-label="次の月">→</button>
@@ -56,7 +57,6 @@ function installCalendarShell() {
   if (schedule) schedule.before(section);
   else app.prepend(section);
 
-  document.dispatchEvent(new CustomEvent('reactus:calendar-shell-ready'));
   return true;
 }
 

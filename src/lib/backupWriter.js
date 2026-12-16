@@ -6,10 +6,10 @@ import {
 } from './backupValidation.js';
 
 const BACKUP_QUERIES = [
-    ['reactions', 'SELECT * FROM reactions WHERE guild_id = $1 ORDER BY channel_id, trigger'],
-    ['announcements', 'SELECT * FROM announcements WHERE guild_id = $1 ORDER BY channel_id'],
-    ['calendarMonitors', 'SELECT * FROM calendar_monitors WHERE guild_id = $1 ORDER BY channel_id, trigger_keyword'],
-    ['guildConfigs', 'SELECT * FROM guild_configs WHERE guild_id = $1'],
+    ['reactions', 'SELECT guild_id, channel_id, emojis, trigger FROM reactions WHERE guild_id = $1 ORDER BY channel_id, trigger'],
+    ['announcements', 'SELECT guild_id, channel_id, message FROM announcements WHERE guild_id = $1 ORDER BY channel_id'],
+    ['calendarMonitors', 'SELECT guild_id, channel_id, calendar_id, trigger_keyword, mention_role FROM calendar_monitors WHERE guild_id = $1 ORDER BY channel_id, trigger_keyword'],
+    ['guildConfigs', 'SELECT guild_id, main_calendar_id, giveaway_manager_roles FROM guild_configs WHERE guild_id = $1'],
 ];
 
 export async function loadBackupSnapshot(pool, guildId) {
@@ -139,20 +139,28 @@ async function fetchSheetIds(sheets, auth, spreadsheetId) {
 }
 
 async function ensureBackupSheets(sheets, auth, spreadsheetId, backupSheets) {
-    let sheetIds = await fetchSheetIds(sheets, auth, spreadsheetId);
+    const sheetIds = await fetchSheetIds(sheets, auth, spreadsheetId);
     const missingSheets = backupSheets.filter(({ sheetName }) => !sheetIds.has(sheetName));
 
     if (missingSheets.length > 0) {
-        await sheets.spreadsheets.batchUpdate({
+        const response = await sheets.spreadsheets.batchUpdate({
             auth,
             spreadsheetId,
+            fields: 'replies.addSheet.properties(sheetId,title)',
             requestBody: {
                 requests: missingSheets.map(({ sheetName }) => ({
                     addSheet: { properties: { title: sheetName } },
                 })),
             },
         });
-        sheetIds = await fetchSheetIds(sheets, auth, spreadsheetId);
+        const replies = response.data.replies || [];
+        for (const [index, { sheetName }] of missingSheets.entries()) {
+            const properties = replies[index]?.addSheet?.properties;
+            if (properties?.title !== sheetName || !Number.isInteger(properties.sheetId)) {
+                throw new Error(`Missing created sheet ID for ${sheetName}`);
+            }
+            sheetIds.set(sheetName, properties.sheetId);
+        }
     }
 
     return sheetIds;

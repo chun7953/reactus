@@ -115,10 +115,3 @@ export function guildEmojiPayload(guild) {
             url: emoji.imageURL({ extension: emoji.animated ? 'gif' : 'webp', size: 64 }),
         }));
 }
-
-export function textChannelPayload(guild) {
-    return [...guild.channels.cache.values()]
-        .filter(channel => channel?.isTextBased?.() && !channel?.isDMBased?.())
-        .sort((a, b) => (a.rawPosition ?? 0) - (b.rawPosition ?? 0))
-        .map(channel => ({ id: channel.id, name: channel.name || channel.id }));
-}
