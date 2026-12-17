@@ -47,47 +47,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Temporary PR-only measurement; remove this step before merging.
-      - name: Compare Google SDK import memory
-        if: github.event_name == 'pull_request' && github.head_ref == 'perf/narrow-google-sdk-20261217'
-        run: |
-          for mode in full narrow; do
-            SDK_MODE="$mode" node --expose-gc --input-type=module <<'NODE'
-          import { createRequire } from 'node:module';
-          global.gc();
-          const before = process.memoryUsage();
-          const started = performance.now();
-          let calendar, sheets, auth;
-          if (process.env.SDK_MODE === 'full') {
-              const { google } = await import('googleapis');
-              calendar = google.calendar({ version: 'v3' });
-              sheets = google.sheets({ version: 'v4' });
-              auth = new google.auth.GoogleAuth();
-          } else {
-              const cal = await import('googleapis/build/src/apis/calendar/index.js');
-              const sheet = await import('googleapis/build/src/apis/sheets/index.js');
-              calendar = cal.calendar({ version: 'v3' });
-              sheets = sheet.sheets({ version: 'v4' });
-              auth = new sheet.auth.GoogleAuth();
-          }
-          const elapsedMs = Math.round(performance.now() - started);
-          global.gc();
-          const after = process.memoryUsage();
-          const files = Object.keys(createRequire(import.meta.url).cache)
-              .filter(file => file.includes('/googleapis/build/src/apis/'));
-          console.log('SDK_IMPORT_BENCHMARK ' + JSON.stringify({
-              mode: process.env.SDK_MODE, elapsedMs,
-              beforeRssBytes: before.rss, afterRssBytes: after.rss,
-              rssDeltaBytes: after.rss - before.rss,
-              heapDeltaBytes: after.heapUsed - before.heapUsed,
-              apiFiles: files.length,
-              ready: typeof calendar.events.list === 'function' &&
-                  typeof sheets.spreadsheets.values.get === 'function' &&
-                  typeof auth.getClient === 'function',
-          }));
-          NODE
-          done
-
       - name: Run checks
         run: npm run check
 
