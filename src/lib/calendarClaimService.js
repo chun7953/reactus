@@ -1,5 +1,5 @@
 import { randomBytes } from 'node:crypto';
-import { google } from 'googleapis';
+import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
 import { initializeSheetsAPI } from './sheetsAPI.js';
 import { getDBPool } from './settingsCache.js';
 
@@ -63,7 +63,7 @@ async function calendarMetadata(calendarId, { calendar: suppliedCalendar, servic
     let email = serviceAccountEmail;
     if (!calendar) {
         const { auth } = await initializeSheetsAPI();
-        calendar = google.calendar({ version: 'v3', auth });
+        calendar = createCalendar({ version: 'v3', auth });
         email = email || auth?.email;
     }
 

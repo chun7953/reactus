@@ -1,4 +1,4 @@
-import { google } from 'googleapis';
+import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
 import {
     PermissionsBitField,
     SlashCommandBuilder,
@@ -148,7 +148,7 @@ function privatePropertiesFromInteraction(interaction, monitor, type, assetId = 
 
 async function getCalendar() {
     const { auth } = await initializeSheetsAPI();
-    return { calendar: google.calendar({ version: 'v3', auth }), auth };
+    return { calendar: createCalendar({ version: 'v3', auth }), auth };
 }
 
 function permissionHelp(auth, calendarId) {

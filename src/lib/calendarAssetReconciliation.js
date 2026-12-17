@@ -1,4 +1,4 @@
-import { google } from 'googleapis';
+import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
 import { initializeSheetsAPI } from './sheetsAPI.js';
 import { getDBPool } from './settingsCache.js';
 import {
@@ -105,7 +105,7 @@ export async function reconcileCalendarPostAssets(client, {
     let calendar = suppliedCalendar;
     if (!calendar) {
         const { auth } = await initializeSheetsAPI();
-        calendar = google.calendar({ version: 'v3', auth });
+        calendar = createCalendar({ version: 'v3', auth });
     }
 
     const calendarIdsByGuild = new Map();

@@ -1,4 +1,4 @@
-import { google } from 'googleapis';
+import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
 import { ensureCalendarClaim } from './calendarClaimService.js';
 import { initializeSheetsAPI } from './sheetsAPI.js';
 import { get, getDBPool } from './settingsCache.js';
@@ -59,7 +59,7 @@ function publicMonitor(row) {
 
 async function verifyCalendarAccess(calendarId) {
     const { auth } = await initializeSheetsAPI();
-    const calendar = google.calendar({ version: 'v3', auth });
+    const calendar = createCalendar({ version: 'v3', auth });
     try {
         // The app's calendar.events scope can verify that Reactus can read the
         // calendar without creating a probe event. Actual write permission is
