@@ -1,6 +1,6 @@
 // src/lib/taskMonitor.js (最終修正版)
 
-import { google } from 'googleapis';
+import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
 import { initializeSheetsAPI } from './sheetsAPI.js';
 import { get, getDBPool } from './settingsCache.js';
 import { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder } from 'discord.js';
@@ -84,7 +84,7 @@ async function checkCalendarEvents(client) {
 
     try {
         const { auth } = await initializeSheetsAPI();
-        const calendar = google.calendar({ version: 'v3', auth });
+        const calendar = createCalendar({ version: 'v3', auth });
         const pool = await getDBPool();
         const now = new Date();
         // Keep recently started events in scope long enough to reconcile an interrupted

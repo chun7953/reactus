@@ -1,10 +1,10 @@
-import { google } from 'googleapis';
+import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
 import { initializeSheetsAPI } from './sheetsAPI.js';
 import { buildRecurrence, parseJstDateTime } from './calendarScheduling.js';
 
 export async function createGoogleCalendarClient() {
     const { auth } = await initializeSheetsAPI();
-    return { calendar: google.calendar({ version: 'v3', auth }), auth };
+    return { calendar: createCalendar({ version: 'v3', auth }), auth };
 }
 
 export function calendarPermissionHelp(auth, calendarId, verb = '予定を書き込めません') {

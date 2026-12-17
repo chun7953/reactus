@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { google } from 'googleapis';
+import { createRequire } from 'node:module';
+import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
+import { auth as googleAuth, sheets as createSheets } from 'googleapis/build/src/apis/sheets/index.js';
 
 test('upgraded Google APIs preserves Reactus calendar and sheets entrypoints', () => {
-    assert.equal(typeof google.auth.GoogleAuth, 'function');
+    assert.equal(typeof googleAuth.GoogleAuth, 'function');
 
     // Construct SDK resources only; never contact a real Google account.
-    const calendar = google.calendar({ version: 'v3' });
-    const sheets = google.sheets({ version: 'v4' });
+    const calendar = createCalendar({ version: 'v3' });
+    const sheets = createSheets({ version: 'v4' });
 
     for (const name of ['list', 'get', 'insert', 'update', 'patch', 'delete']) {
         assert.equal(typeof calendar.events[name], 'function', `calendar.events.${name}`);
@@ -19,7 +21,7 @@ test('upgraded Google APIs preserves Reactus calendar and sheets entrypoints', (
     assert.equal(typeof sheets.spreadsheets.values.update, 'function');
     assert.equal(typeof sheets.spreadsheets.values.append, 'function');
 
-    const auth = new google.auth.GoogleAuth({
+    const auth = new googleAuth.GoogleAuth({
         credentials: {
             client_email: 'ci@example.test',
             private_key: 'not-a-real-private-key',
@@ -27,6 +29,11 @@ test('upgraded Google APIs preserves Reactus calendar and sheets entrypoints', (
         scopes: ['https://www.googleapis.com/auth/calendar.events'],
     });
     assert.equal(typeof auth.getClient, 'function');
+
+    const loaded = Object.keys(createRequire(import.meta.url).cache);
+    const apiFamilies = [...new Set(loaded.map(file => file.replaceAll('\\', '/').match(/\/googleapis\/build\/src\/apis\/([^/]+)\//)?.[1]).filter(Boolean))].sort();
+    assert.deepEqual(apiFamilies, ['calendar', 'sheets']);
+    assert.ok(!loaded.some(file => file.replaceAll('\\', '/').endsWith('/googleapis/build/src/index.js')), 'package-wide API registry must not load');
 });
 
 test('Google Calendar list request is generated without a live provider call', async () => {
@@ -37,7 +44,7 @@ test('Google Calendar list request is generated without a live provider call', a
             return { data: { items: [] }, status: 200 };
         },
     };
-    const calendar = google.calendar({ version: 'v3', auth });
+    const calendar = createCalendar({ version: 'v3', auth });
     const result = await calendar.events.list({
         calendarId: 'ci@example.test',
         timeMin: '2026-11-08T00:00:00Z',
