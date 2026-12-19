@@ -22,3 +22,10 @@ backup.sql
 /playwright-report/
 /public/admin.bundle.js
 /public/admin-enhancements.bundle.js
+
+# 本番実行に不要な開発用ファイル（テスト・ドキュメント・ブラウザテスト設定）
+/tests/
+/docs/
+/playwright.config.mjs
+/scripts/check-syntax.mjs
+/scripts/submit-indexnow.mjs

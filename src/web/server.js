@@ -1,6 +1,8 @@
 import http from 'http';
 import path from 'path';
 import fs from 'fs';
+import { promisify } from 'util';
+import zlib from 'zlib';
 import { fileURLToPath } from 'url';
 import config from '../config.js';
 import { createAdminHandler } from './adminHandler.js';
@@ -44,6 +46,38 @@ function safeStaticPath(root, requestPath) {
 
     const candidate = path.resolve(root, decodedPath.replace(/^\/+/, ''));
     return candidate.startsWith(`${root}${path.sep}`) ? candidate : null;
+}
+
+const gzip = promisify(zlib.gzip);
+const COMPRESSIBLE_EXTENSIONS = new Set(['.css', '.js', '.html', '.txt', '.xml']);
+const MIN_COMPRESS_BYTES = 1024;
+// Static files only change between deployments, so each revalidated asset is
+// compressed once per (path, validator) instead of on every request.
+const gzipCache = new Map();
+const GZIP_CACHE_MAX_ENTRIES = 64;
+
+export function acceptsGzip(acceptEncoding) {
+    return String(acceptEncoding || '')
+        .split(',')
+        .map(part => part.trim().split(';'))
+        .some(([coding, ...params]) => {
+            const name = coding.trim().toLowerCase();
+            if (name !== 'gzip' && name !== '*') return false;
+            const q = params.map(p => p.trim()).find(p => p.startsWith('q='));
+            return !q || Number(q.slice(2)) > 0;
+        });
+}
+
+async function gzipPayload(payload, cacheKey) {
+    if (cacheKey && gzipCache.has(cacheKey)) return gzipCache.get(cacheKey);
+    const compressed = await gzip(payload);
+    if (cacheKey) {
+        if (gzipCache.size >= GZIP_CACHE_MAX_ENTRIES) {
+            gzipCache.delete(gzipCache.keys().next().value);
+        }
+        gzipCache.set(cacheKey, compressed);
+    }
+    return compressed;
 }
 
 function staticCacheControl(filePath) {
@@ -114,11 +148,16 @@ async function serveFile(req, res, filePath, contentType) {
             'Cache-Control': cacheControl,
             'X-Content-Type-Options': 'nosniff',
         };
+        const compressible = COMPRESSIBLE_EXTENSIONS.has(path.extname(filePath));
+        const useGzip = compressible && acceptsGzip(req.headers['accept-encoding']);
+        if (compressible) headers.Vary = 'Accept-Encoding';
+        let cacheKey = null;
         // The image/boot version keeps validators from crossing deployments.
         // Weak validators are sufficient for GET/HEAD revalidation.
         if (cacheControl !== 'no-store') {
-            const etag = `W/"${adminAssetVersion}-${stat.size}-${stat.mtimeMs}-${stat.ino}"`;
+            const etag = `W/"${adminAssetVersion}-${stat.size}-${stat.mtimeMs}-${stat.ino}${useGzip ? '-gz' : ''}"`;
             headers.ETag = etag;
+            cacheKey = `${filePath}\0${etag}`;
             const validators = String(req.headers['if-none-match'] || '').split(',').map(value => value.trim());
             if (validators.some(value => value === '*' || value === etag || value === etag.slice(2))) {
                 res.writeHead(304, headers);
@@ -127,9 +166,17 @@ async function serveFile(req, res, filePath, contentType) {
             }
         }
         // HEAD and matching conditional requests must not load file contents.
-        const payload = req.method === 'HEAD'
-            ? undefined
-            : await versionAdminHtml(await file.readFile(), filePath);
+        if (req.method === 'HEAD') {
+            if (useGzip && stat.size >= MIN_COMPRESS_BYTES) headers['Content-Encoding'] = 'gzip';
+            res.writeHead(200, headers);
+            res.end();
+            return;
+        }
+        let payload = await versionAdminHtml(await file.readFile(), filePath);
+        if (useGzip && Buffer.byteLength(payload) >= MIN_COMPRESS_BYTES) {
+            payload = await gzipPayload(payload, cacheKey);
+            headers['Content-Encoding'] = 'gzip';
+        }
         res.writeHead(200, headers);
         res.end(payload);
     } finally {
