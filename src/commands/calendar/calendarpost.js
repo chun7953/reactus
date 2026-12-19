@@ -1,4 +1,4 @@
-import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
+import { createCalendar } from '../../lib/googleRestClient.js';
 import {
     PermissionsBitField,
     SlashCommandBuilder,

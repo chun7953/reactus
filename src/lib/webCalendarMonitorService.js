@@ -1,4 +1,4 @@
-import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
+import { createCalendar } from './googleRestClient.js';
 import { ensureCalendarClaim } from './calendarClaimService.js';
 import { initializeSheetsAPI } from './sheetsAPI.js';
 import { get, getDBPool } from './settingsCache.js';

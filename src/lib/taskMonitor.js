@@ -1,6 +1,6 @@
 // src/lib/taskMonitor.js (最終修正版)
 
-import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
+import { createCalendar } from './googleRestClient.js';
 import { initializeSheetsAPI } from './sheetsAPI.js';
 import { get, getDBPool } from './settingsCache.js';
 import { EmbedBuilder, ButtonBuilder, ButtonStyle, ActionRowBuilder } from 'discord.js';
