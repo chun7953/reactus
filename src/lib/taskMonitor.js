@@ -60,22 +60,70 @@ async function eventImageFile(properties, guildId) {
     }
 }
 
-// The delivery journal owns retries. Never overwrite an already-open or
-// ended message on recovery, since its participant count may have changed.
-async function openDeliveredGiveaway(pool, message, marker) {
-    await runExclusiveGiveawayMessageOp(message.client, message.id, async () => {
-        const button = message.components?.[0]?.components?.[0];
-        if (button?.customId !== 'giveaway_participate' || !button.disabled) return;
+function giveawayParticipateButton(message) {
+    const button = message?.components?.[0]?.components?.[0];
+    return String(button?.customId || '').startsWith('giveaway_participate') ? button : null;
+}
+
+function firstEmbedFooter(message) {
+    const embed = message?.embeds?.[0];
+    return String((embed?.data ?? embed)?.footer?.text || '');
+}
+
+function isOpenGiveawayMessage(message, footer) {
+    const button = giveawayParticipateButton(message);
+    return Boolean(button && !button.disabled && firstEmbedFooter(message) === footer);
+}
+
+// Enables the participate button of a RUNNING giveaway and verifies that
+// Discord applied it. A giveaway left with a disabled button cannot be joined,
+// so an unconfirmed edit throws instead of being treated as success.
+async function openGiveawayMessage(pool, message, footer, logger) {
+    return runExclusiveGiveawayMessageOp(message.client, message.id, async () => {
+        const existingButton = message.components?.[0]?.components?.[0];
+        if (existingButton && !giveawayParticipateButton(message)) return false;
+        if (isOpenGiveawayMessage(message, footer)) return false;
         const { rows } = await pool.query(
             "SELECT 1 FROM giveaways WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()",
             [message.id],
         );
-        if (!rows.length) return;
-        const embed = EmbedBuilder.from(message.embeds[0])
-            .setFooter({ text: `メッセージID: ${message.id} | ${marker}` });
-        const row = new ActionRowBuilder().addComponents(ButtonBuilder.from(button).setDisabled(false));
-        await message.edit({ embeds: [embed], components: [row] });
+        if (!rows.length) return false;
+        const embed = EmbedBuilder.from(message.embeds[0]).setFooter({ text: footer });
+        const button = new ButtonBuilder()
+            .setCustomId(existingButton?.customId || 'giveaway_participate')
+            .setLabel('参加する')
+            .setStyle(ButtonStyle.Primary)
+            .setEmoji('🎉');
+        const edited = await message.edit({ embeds: [embed], components: [new ActionRowBuilder().addComponents(button)] });
+        if (!isOpenGiveawayMessage(edited, footer)) {
+            logger.warn(`[TaskMonitor] 抽選 ${message.id} の参加受付開始を Discord が反映しませんでした。`, {
+                footer: firstEmbedFooter(edited),
+                disabled: giveawayParticipateButton(edited)?.disabled,
+            });
+            throw new Error(`Discord did not confirm opening giveaway ${message.id}`);
+        }
+        return true;
     });
+}
+
+// The delivery journal owns retries: a failed or unconfirmed opening keeps the
+// claim open for the next recovery run. An already-open message is left alone,
+// since its participant count may have changed.
+export function openDeliveredGiveaway(pool, message, marker, { logger = console } = {}) {
+    return openGiveawayMessage(pool, message, `メッセージID: ${message.id} | ${marker}`, logger);
+}
+
+// Safety net for a RUNNING giveaway whose participate button is still
+// disabled after delivery (e.g. the opening edit was lost). Runs from the
+// periodic validation, which already fetches every running giveaway message.
+export async function reopenStuckGiveaway(pool, message, { logger = console } = {}) {
+    const button = giveawayParticipateButton(message);
+    if (!button?.disabled || !message.embeds?.[0]) return false;
+    const marker = firstEmbedFooter(message).match(/Reactus投稿: [a-f0-9]{24}$/)?.[0];
+    const footer = marker ? `メッセージID: ${message.id} | ${marker}` : `メッセージID: ${message.id}`;
+    if (!await openGiveawayMessage(pool, message, footer, logger)) return false;
+    logger.log(`[TaskMonitor] 参加ボタンが無効のままだった抽選 ${message.id} を再度開きました。`);
+    return true;
 }
 
 async function checkCalendarEvents(client) {
@@ -441,7 +489,12 @@ async function validateActiveGiveaways(client, activeGiveaways) {
         try {
             const channel = await client.channels.fetch(giveaway.channel_id);
             if (channel) {
-                await channel.messages.fetch(giveaway.message_id);
+                const message = await channel.messages.fetch(giveaway.message_id);
+                try {
+                    await reopenStuckGiveaway(pool, message);
+                } catch (reopenError) {
+                    console.error(`[TaskMonitor] 抽選 ${giveaway.message_id} の参加ボタン復旧に失敗:`, reopenError);
+                }
                 if (giveaway.validation_fails > 0) {
                     await pool.query("UPDATE giveaways SET validation_fails = 0 WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()", [giveaway.message_id]);
                 }
