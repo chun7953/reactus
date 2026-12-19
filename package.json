@@ -8,7 +8,7 @@
   },
   "scripts": {
     "start": "node src/index.js",
-    "build:admin": "npx --yes esbuild@0.25.9 admin=public/admin-entry.js admin-enhancements=public/admin-enhancements-entry.js --bundle --format=iife --target=chrome55 --outdir=public --out-extension:.js=.bundle.js",
+    "build:admin": "npx --yes esbuild@0.25.9 admin=public/admin-entry.js admin-enhancements=public/admin-enhancements-entry.js --bundle --minify --format=iife --target=chrome55 --outdir=public --out-extension:.js=.bundle.js",
     "register-commands": "node scripts/register-commands.mjs",
     "check": "npm run check:syntax && npm test",
     "check:syntax": "node scripts/check-syntax.mjs",

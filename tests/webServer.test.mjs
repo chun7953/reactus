@@ -149,3 +149,49 @@ test('static admin assets revalidate without caching HTML or readiness responses
     assert.equal(ready.headers.get('etag'), null);
     await ready.text();
 });
+
+test('static text assets are gzip-compressed when the client accepts it', async (t) => {
+    const tempRoot = await mkdtemp(path.join(tmpdir(), 'reactus-gzip-'));
+    t.after(() => rm(tempRoot, { recursive: true, force: true }));
+    const body = `/* reactus */\n${'console.log("reactus admin");\n'.repeat(200)}`;
+    await writeFile(path.join(tempRoot, 'admin.css'), body, 'utf8');
+    await writeFile(path.join(tempRoot, 'robots.txt'), 'User-agent: *\n', 'utf8');
+
+    const server = createWebServer({ staticRoot: tempRoot, adminHandler: async () => false });
+    t.after(() => closeHttpServer(server));
+    const baseUrl = await listen(server);
+    const { request } = await import('node:http');
+    const { gunzipSync } = await import('node:zlib');
+
+    const get = (pathname, headers = {}) => new Promise((resolve, reject) => {
+        const req = request(`${baseUrl}${pathname}`, { headers }, (res) => {
+            const chunks = [];
+            res.on('data', chunk => chunks.push(chunk));
+            res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+        });
+        req.on('error', reject);
+        req.end();
+    });
+
+    const gz = await get('/admin.css', { 'Accept-Encoding': 'gzip, br' });
+    assert.equal(gz.status, 200);
+    assert.equal(gz.headers['content-encoding'], 'gzip');
+    assert.equal(gz.headers.vary, 'Accept-Encoding');
+    assert.ok(gz.body.length < Buffer.byteLength(body) / 4);
+    assert.equal(gunzipSync(gz.body).toString('utf8'), body);
+
+    const again = await get('/admin.css', { 'Accept-Encoding': 'gzip', 'If-None-Match': gz.headers.etag });
+    assert.equal(again.status, 304);
+
+    const plain = await get('/admin.css', { 'Accept-Encoding': 'identity' });
+    assert.equal(plain.headers['content-encoding'], undefined);
+    assert.notEqual(plain.headers.etag, gz.headers.etag);
+    assert.equal(plain.body.toString('utf8'), body);
+
+    const refused = await get('/admin.css', { 'Accept-Encoding': 'gzip;q=0' });
+    assert.equal(refused.headers['content-encoding'], undefined);
+
+    const tiny = await get('/robots.txt', { 'Accept-Encoding': 'gzip' });
+    assert.equal(tiny.headers['content-encoding'], undefined);
+    assert.equal(tiny.body.toString('utf8'), 'User-agent: *\n');
+});
