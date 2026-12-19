@@ -1,5 +1,4 @@
-// Use only the generated Sheets client, not the package-wide API registry.
-import { auth as googleAuth, sheets as createSheets } from 'googleapis/build/src/apis/sheets/index.js';
+import { createServiceAccountAuth, createSheets } from './googleRestClient.js';
 import config from '../config.js';
 
 let auth;
@@ -23,21 +22,18 @@ export async function initializeSheetsAPI() {
         const decodedCredentials = Buffer.from(credentialsJson, 'base64').toString('utf-8');
         const credentials = JSON.parse(decodedCredentials);
 
-        const nextAuth = new googleAuth.GoogleAuth({
-            credentials: {
-                client_email: credentials.client_email,
-                private_key: credentials.private_key,
-            },
+        const nextAuth = createServiceAccountAuth({
+            clientEmail: credentials.client_email,
+            privateKey: credentials.private_key,
             scopes: [
                 'https://www.googleapis.com/auth/spreadsheets',
                 'https://www.googleapis.com/auth/calendar.calendars.readonly',
                 'https://www.googleapis.com/auth/calendar.events',
             ],
         });
-
-        const authClient = await nextAuth.getClient();
-        const nextSheets = createSheets({ version: 'v4', auth: authClient });
-        nextAuth.email = credentials.client_email;
+        // Like GoogleAuth#getClient for key credentials, no token is fetched
+        // here; the first API call signs a JWT and caches the access token.
+        const nextSheets = createSheets({ version: 'v4', auth: nextAuth });
 
         auth = nextAuth;
         sheets = nextSheets;

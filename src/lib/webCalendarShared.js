@@ -1,4 +1,4 @@
-import { calendar as createCalendar } from 'googleapis/build/src/apis/calendar/index.js';
+import { createCalendar } from './googleRestClient.js';
 import { initializeSheetsAPI } from './sheetsAPI.js';
 import { buildRecurrence, parseJstDateTime } from './calendarScheduling.js';
 
