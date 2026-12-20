@@ -6,6 +6,13 @@ import { createAsyncCache } from './asyncCache.js';
 const HOT_SETTINGS_TTL_MS = 60_000;
 const hotSettingsCache = createAsyncCache({ ttlMs: HOT_SETTINGS_TTL_MS });
 
+const DISCORD_EPOCH_MS = 1420070400000n;
+
+// Smallest Discord snowflake created at the given time.
+export function snowflakeAt(date) {
+    return ((BigInt(date.getTime()) - DISCORD_EPOCH_MS) << 22n).toString();
+}
+
 function reactionKey(guildId) {
     return `reaction:${guildId}`;
 }
@@ -108,11 +115,16 @@ export const get = {
         );
         return res.rows || [];
     },
-    giveawaysForValidation: async (now) => {
+    // Discord message IDs are snowflakes, so the posting time is encoded in
+    // message_id and no extra column is needed.
+    giveawaysPostedBetween: async (start, end) => {
         const db = await getDBPool();
         const res = await db.query(
-            "SELECT message_id, channel_id, validation_fails FROM giveaways WHERE status = 'RUNNING' AND end_time > $1",
-            [now],
+            `SELECT message_id, channel_id FROM giveaways
+             WHERE status = 'RUNNING' AND end_time > NOW()
+               AND (CASE WHEN message_id ~ '^[0-9]+$' THEN message_id::numeric END)
+                   BETWEEN $1::numeric AND $2::numeric - 1`,
+            [snowflakeAt(start), snowflakeAt(end)],
         );
         return res.rows || [];
     },

@@ -114,8 +114,8 @@ export function openDeliveredGiveaway(pool, message, marker, { logger = console 
 }
 
 // Safety net for a RUNNING giveaway whose participate button is still
-// disabled after delivery (e.g. the opening edit was lost). Runs from the
-// periodic validation, which already fetches every running giveaway message.
+// disabled after delivery (e.g. the opening edit was lost). Runs once per
+// giveaway from the periodic recent-giveaway check.
 export async function reopenStuckGiveaway(pool, message, { logger = console } = {}) {
     const button = giveawayParticipateButton(message);
     if (!button?.disabled || !message.embeds?.[0]) return false;
@@ -481,51 +481,31 @@ async function recoverInterruptedGiveaways() {
     }
 }
 
-async function validateActiveGiveaways(client, activeGiveaways) {
-    if (activeGiveaways.length === 0) return;
+const RECENT_GIVEAWAY_CHECK_DELAY_MS = 5 * 60 * 1000;
+const RECENT_GIVEAWAY_CATCH_UP_MS = 30 * 60 * 1000;
+let lastRecentGiveawayCheckEnd = null;
 
-    const pool = await getDBPool();
-    for (const giveaway of activeGiveaways) {
+// Each posted giveaway is checked once, about five minutes after it was
+// posted: the window starts where the previous run ended. After a restart the
+// first run catches up on the last 30 minutes.
+export function recentGiveawayCheckWindow(now, previousEnd) {
+    const end = new Date(now.getTime() - RECENT_GIVEAWAY_CHECK_DELAY_MS);
+    const catchUpStart = new Date(now.getTime() - RECENT_GIVEAWAY_CATCH_UP_MS);
+    const start = previousEnd && previousEnd > catchUpStart ? previousEnd : catchUpStart;
+    return { start, end };
+}
+
+export async function checkRecentGiveawayButtons(client, giveaways, { getPool = getDBPool, logger = console } = {}) {
+    if (giveaways.length === 0) return;
+    const pool = await getPool();
+    for (const giveaway of giveaways) {
         try {
             const channel = await client.channels.fetch(giveaway.channel_id);
-            if (channel) {
-                const message = await channel.messages.fetch(giveaway.message_id);
-                try {
-                    await reopenStuckGiveaway(pool, message);
-                } catch (reopenError) {
-                    console.error(`[TaskMonitor] 抽選 ${giveaway.message_id} の参加ボタン復旧に失敗:`, reopenError);
-                }
-                if (giveaway.validation_fails > 0) {
-                    await pool.query("UPDATE giveaways SET validation_fails = 0 WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW()", [giveaway.message_id]);
-                }
-            } else {
-                throw new Error('Channel lookup returned no channel without a Discord not-found response');
-            }
+            if (!channel?.messages?.fetch) continue;
+            const message = await channel.messages.fetch(giveaway.message_id);
+            await reopenStuckGiveaway(pool, message, { logger });
         } catch (error) {
-            const FAIL_THRESHOLD = 3;
-            if (error.code === 10003 || error.code === 10008) {
-                const { rows } = await pool.query("UPDATE giveaways SET validation_fails = validation_fails + 1, status = CASE WHEN validation_fails + 1 >= 3 THEN 'ERRORED' ELSE status END WHERE message_id = $1 AND status = 'RUNNING' AND end_time > NOW() RETURNING *", [giveaway.message_id]);
-                const updatedGiveaway = rows[0];
-
-                if (updatedGiveaway?.status === 'ERRORED') {
-                    const reason = error.code === 10003 ? 'チャンネルが見つかりませんでした' : 'メッセージが見つかりませんでした';
-                    console.log(`[TaskMonitor] 進行中抽選 ${giveaway.message_id} は${FAIL_THRESHOLD}回連続で検証に失敗したため、ERROREDに設定します。理由: ${reason}`);
-                    logSystemNotice({
-                        title: '🧹 自動クリーンアップ通知 (検証失敗)',
-                        fields: [
-                            { name: '内容', value: `進行中の抽選が${FAIL_THRESHOLD}回連続で検証に失敗したため、自動で整理しました。` },
-                            { name: '理由', value: reason },
-                            { name: '賞品', value: updatedGiveaway.prize },
-                            { name: 'メッセージID', value: `\`${giveaway.message_id}\`` },
-                            { name: 'チャンネル', value: `<#${updatedGiveaway.channel_id}>` }
-                        ]
-                    });
-                } else if (updatedGiveaway) {
-                    console.log(`[TaskMonitor] 進行中抽選 ${giveaway.message_id} の検証に失敗しました。(${updatedGiveaway.validation_fails}/${FAIL_THRESHOLD})`);
-                }
-            } else {
-                console.error(`[TaskMonitor] 進行中抽選 ${giveaway.message_id} の検証中に予期せぬエラー:`, error.message);
-            }
+            logger.error(`[TaskMonitor] 抽選 ${giveaway.message_id} の参加ボタン確認に失敗:`, error?.message || error);
         }
     }
 }
@@ -557,10 +537,12 @@ async function runHighFrequencyTasks(client) {
 }
 
 // Validation is housekeeping, not a prerequisite for timely draw/start.
-async function runGiveawayValidation(client) {
-    const now = new Date();
-    const activeGiveaways = await get.giveawaysForValidation(now);
-    await validateActiveGiveaways(client, activeGiveaways);
+async function runRecentGiveawayCheck(client) {
+    const { start, end } = recentGiveawayCheckWindow(new Date(), lastRecentGiveawayCheckEnd);
+    if (end <= start) return;
+    const giveaways = await get.giveawaysPostedBetween(start, end);
+    lastRecentGiveawayCheckEnd = end;
+    await checkRecentGiveawayButtons(client, giveaways);
 }
 
 async function runLowFrequencyTasks(client) {
@@ -618,14 +600,14 @@ async function runDailyTasks(client) {
 const monitorController = createMonitorController([
     { name: '高頻度', intervalMs: 1 * 60 * 1000, run: runHighFrequencyTasks },
     { name: '低頻度', intervalMs: 10 * 60 * 1000, offsetMs: 20_000, run: runLowFrequencyTasks },
-    { name: '抽選存在確認', intervalMs: 5 * 60 * 1000, offsetMs: 35_000, run: runGiveawayValidation },
+    { name: '抽選参加ボタン確認', intervalMs: 5 * 60 * 1000, offsetMs: 35_000, run: runRecentGiveawayCheck },
     { name: 'デイリー', intervalMs: 24 * 60 * 60 * 1000, run: runDailyTasks },
 ]);
 
 export function startMonitoring(client) {
     const started = monitorController.start(client);
     if (started) {
-        console.log('✅ タスク監視サービスを開始しました (高頻度: 1分, 抽選存在確認: 5分, 低頻度: 10分, デイリー)。');
+        console.log('✅ タスク監視サービスを開始しました (高頻度: 1分, 抽選参加ボタン確認: 5分, 低頻度: 10分, デイリー)。');
     }
     return started;
 }
