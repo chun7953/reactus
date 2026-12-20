@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { ActionRowBuilder, ButtonBuilder, ButtonStyle, EmbedBuilder } from 'discord.js';
 
-import { openDeliveredGiveaway, reopenStuckGiveaway } from '../src/lib/taskMonitor.js';
+import {
+    checkRecentGiveawayButtons,
+    openDeliveredGiveaway,
+    recentGiveawayCheckWindow,
+    reopenStuckGiveaway,
+} from '../src/lib/taskMonitor.js';
+import { snowflakeAt } from '../src/lib/settingsCache.js';
 
 const MARKER = 'Reactus投稿: d1015e26f29428a958024829';
 const silent = { log() {}, warn() {}, error() {} };
@@ -68,7 +74,7 @@ test('a giveaway that is no longer running is not reopened', async () => {
     assert.equal(message.edits.length, 0);
 });
 
-test('periodic validation reopens a running giveaway stuck with a disabled button', async () => {
+test('recent-giveaway check reopens a running giveaway stuck with a disabled button', async () => {
     const message = fakeMessage();
     assert.equal(await reopenStuckGiveaway(fakePool(), message, { logger: silent }), true);
     assert.equal(message.edits[0].embeds[0].toJSON().footer.text, `メッセージID: ${message.id} | ${MARKER}`);
@@ -90,4 +96,44 @@ test('open giveaways and other bot messages are not touched by the stuck check',
     assert.equal(await reopenStuckGiveaway(pool, other, { logger: silent }), false);
     assert.equal(open.edits.length + other.edits.length, 0);
     assert.equal(pool.queries, 0);
+});
+
+test('each giveaway falls into exactly one check window, about five minutes after posting', () => {
+    const t0 = new Date('2026-12-19T11:28:35Z');
+    const first = recentGiveawayCheckWindow(t0, null);
+    assert.equal(first.start.toISOString(), '2026-12-19T10:58:35.000Z');
+    assert.equal(first.end.toISOString(), '2026-12-19T11:23:35.000Z');
+    const second = recentGiveawayCheckWindow(new Date('2026-12-19T11:33:36Z'), first.end);
+    assert.equal(second.start.toISOString(), first.end.toISOString());
+    assert.equal(second.end.toISOString(), '2026-12-19T11:28:36.000Z');
+    const posted = new Date('2026-12-19T11:23:50.677Z');
+    assert.ok(posted >= second.start && posted < second.end);
+    assert.ok(!(posted >= first.start && posted < first.end));
+});
+
+test('a long gap since the previous run only catches up on the last 30 minutes', () => {
+    const now = new Date('2026-12-19T12:00:00Z');
+    const { start } = recentGiveawayCheckWindow(now, new Date('2026-12-19T09:00:00Z'));
+    assert.equal(start.toISOString(), '2026-12-19T11:30:00.000Z');
+});
+
+test('snowflake bound matches the posting time encoded in a message ID', () => {
+    const bound = BigInt(snowflakeAt(new Date('2026-12-19T11:23:50.677Z')));
+    assert.ok(bound <= 1583807067804794903n);
+    assert.ok(BigInt(snowflakeAt(new Date('2026-12-19T11:23:50.678Z'))) > 1583807067804794903n);
+});
+
+test('recent-giveaway check fetches only the listed messages and reopens stuck ones', async () => {
+    const stuck = fakeMessage({ id: '1' });
+    const open = fakeMessage({ id: '2', disabled: false });
+    const fetched = [];
+    const client = {
+        channels: { fetch: async () => ({ messages: { fetch: async id => { fetched.push(id); return id === '1' ? stuck : open; } } }) },
+    };
+    await checkRecentGiveawayButtons(client, [{ message_id: '1', channel_id: 'c' }, { message_id: '2', channel_id: 'c' }], {
+        getPool: async () => fakePool(), logger: silent,
+    });
+    assert.deepEqual(fetched, ['1', '2']);
+    assert.equal(stuck.edits.length, 1);
+    assert.equal(open.edits.length, 0);
 });
