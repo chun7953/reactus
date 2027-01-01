@@ -27,6 +27,6 @@ test('periodic giveaway reads select only the rows and columns needed by each ta
     assert.match(settings, /SELECT message_id, end_time FROM giveaways WHERE status = 'RUNNING' AND end_time <= \$1/);
     assert.match(settings, /SELECT message_id, channel_id FROM giveaways\s+WHERE status = 'RUNNING' AND end_time > NOW\(\)/);
     assert.match(settings, /FROM scheduled_giveaways WHERE start_time <= \$1 OR start_time IS NULL/);
-    assert.match(source, /get\.dueScheduledGiveaways\(now\)/);
+    assert.match(source, /getDue = get\.dueScheduledGiveaways/);
     assert.match(source, /get\.giveawaysPostedBetween\(start, end\)/);
 });

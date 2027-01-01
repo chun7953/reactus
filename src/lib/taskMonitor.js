@@ -9,8 +9,8 @@ import { recordNotification, loadRecordedNotifications } from './notificationDel
 import {
     calendarPostPayload,
     deliverCalendarItem,
-    hasCalendarDeliveryAttempt,
     hasPostedCalendarDelivery,
+    loadAttemptedCalendarDeliveries,
 } from './calendarDelivery.js';
 import { applyConfiguredAutoReactions } from './autoReactionService.js';
 import {
@@ -126,6 +126,45 @@ export async function reopenStuckGiveaway(pool, message, { logger = console } = 
     return true;
 }
 
+const CALENDAR_LATE_POST_LIMIT_MS = 10 * 60 * 1000;
+// A notification record covers every start time up to this long after it was
+// written. Earlier releases recorded posts up to 10 minutes before the start.
+const NOTIFICATION_COVERAGE_MS = 11 * 60 * 1000;
+
+// All-day events carry only a date, which means midnight in Japan here.
+function calendarEventTime(value) {
+    return new Date(value?.dateTime || `${value?.date}T00:00:00+09:00`);
+}
+
+// Events that have started and still need a post. New posts go out up to ten
+// minutes late; older events stay in scope only to finish an interrupted batch.
+// An event moved to a later time after it was posted is due again.
+export async function selectDueCalendarEvents(pool, monitor, events, now) {
+    const started = events
+        .map(event => ({ event, startTime: calendarEventTime(event.start) }))
+        .filter(({ startTime }) => startTime <= now)
+        .map(item => ({
+            ...item,
+            notificationKey: buildCalendarNotificationKey(monitor, item.event.id),
+            deliveryKey: buildCalendarNotificationKey(monitor, item.event.id, item.startTime),
+        }));
+    const recorded = await loadRecordedNotifications(
+        pool,
+        started.flatMap(({ event, notificationKey }) => [event.id, notificationKey]),
+    );
+    const pending = started.filter(({ event, notificationKey, startTime }) => (
+        ![event.id, notificationKey].some(key => (
+            recorded.get(key)?.getTime() >= startTime.getTime() - NOTIFICATION_COVERAGE_MS
+        ))
+    ));
+    const isLate = ({ startTime }) => startTime.getTime() < now.getTime() - CALENDAR_LATE_POST_LIMIT_MS;
+    const attempted = await loadAttemptedCalendarDeliveries(
+        pool,
+        pending.filter(isLate).map(({ deliveryKey }) => deliveryKey),
+    );
+    return pending.filter(item => !isLate(item) || attempted.has(item.deliveryKey));
+}
+
 async function checkCalendarEvents(client) {
     const monitors = monitorsForActiveGuilds(client, await get.allMonitors());
     if (monitors.length === 0) return;
@@ -138,7 +177,7 @@ async function checkCalendarEvents(client) {
         // Keep recently started events in scope long enough to reconcile an interrupted
         // prize batch after a restart and a temporarily active delivery claim.
         const timeMin = new Date(now.getTime() - 30 * 60 * 1000).toISOString();
-        const timeMax = new Date(now.getTime() + 10 * 60 * 1000).toISOString();
+        const timeMax = now.toISOString();
         const masterMetadataCache = new Map();
         const listCalendarEvents = createCalendarEventsRunLoader(calendar, {
             timeMin,
@@ -153,14 +192,8 @@ async function checkCalendarEvents(client) {
                 const events = await listCalendarEvents(monitor.calendar_id);
                 if (events.length === 0) continue;
 
-                const recorded = await loadRecordedNotifications(
-                    pool,
-                    events.flatMap(event => [event.id, buildCalendarNotificationKey(monitor, event.id)]),
-                );
-                for (const event of events) {
-                    const notificationKey = buildCalendarNotificationKey(monitor, event.id);
-                    if (recorded.has(event.id) || recorded.has(notificationKey)) continue;
-
+                const candidates = await selectDueCalendarEvents(pool, monitor, events, now);
+                for (const { event, notificationKey, deliveryKey, startTime } of candidates) {
                     const privateProperties = await resolveCalendarEventPrivateProperties(
                         calendar,
                         monitor.calendar_id,
@@ -170,19 +203,12 @@ async function checkCalendarEvents(client) {
                     const route = resolveCalendarRoute(event, [monitor], privateProperties);
                     if (!route) continue;
 
-                    const eventEndTime = new Date(event.end.dateTime || event.end.date);
-                    if (eventEndTime < now) {
+                    // A short post is still due when its calendar slot has
+                    // already ended; an ended giveaway cannot be joined.
+                    const eventEndTime = calendarEventTime(event.end);
+                    if (route.type === 'giveaway' && eventEndTime <= now) {
                         await recordNotification(pool, notificationKey);
                         continue;
-                    }
-
-                    // The wider scan window exists only to recover batches
-                    // already started before an interruption. New posts still
-                    // obey the original ten-minute delivery window.
-                    const eventStartTime = new Date(event.start.dateTime || event.start.date);
-                    if (eventStartTime.getTime() < now.getTime() - 10 * 60 * 1000) {
-                        const firstSlot = route.type === 'giveaway' ? 'prize:0' : 'post';
-                        if (!await hasCalendarDeliveryAttempt(pool, notificationKey, firstSlot)) continue;
                     }
 
                     const eventDescription = route.type === 'post'
@@ -212,7 +238,7 @@ async function checkCalendarEvents(client) {
                             } else if (prizesToCreate.length === 0) {
                                 prizesToCreate.push({ prize: '素敵なプレゼント', winnerCount: 1 });
                             }
-                            const endTime = new Date(event.end.dateTime || event.end.date);
+                            const endTime = eventEndTime;
                             const finalMentionsForSeparatePost = Array.from(allMentionsForSeparatePost).join(' ').trim();
                             const finalAdditionalMessageText = additionalMessageContent.join('\n').trim();
                             const imageFile = await eventImageFile(privateProperties, monitor.guild_id);
@@ -222,9 +248,9 @@ async function checkCalendarEvents(client) {
                                     const delivery = await deliverCalendarItem({
                                         pool,
                                         channel: giveawayChannel,
-                                        notificationKey,
+                                        notificationKey: deliveryKey,
                                         slot: `prize:${index}`,
-                                        startTime: event.start.dateTime || event.start.date,
+                                        startTime,
                                         buildPayload: marker => {
                                             const giveawayEmbed = new EmbedBuilder()
                                                 .setTitle(`🎉 景品: ${prizeInfo.prize}`)
@@ -250,9 +276,9 @@ async function checkCalendarEvents(client) {
                                     await deliverCalendarItem({
                                         pool,
                                         channel: giveawayChannel,
-                                        notificationKey,
+                                        notificationKey: deliveryKey,
                                         slot: 'supplement',
-                                        startTime: event.start.dateTime || event.start.date,
+                                        startTime,
                                         buildPayload: marker => calendarPostPayload(marker, content || undefined, imageFile),
                                         onReady: posted => applyConfiguredAutoReactions(posted),
                                     });
@@ -282,8 +308,8 @@ async function checkCalendarEvents(client) {
                         const imageFile = await eventImageFile(privateProperties, monitor.guild_id);
                         try {
                             await deliverCalendarItem({
-                                pool, channel, notificationKey, slot: 'post',
-                                startTime: event.start.dateTime || event.start.date,
+                                pool, channel, notificationKey: deliveryKey, slot: 'post',
+                                startTime,
                                 buildPayload: marker => calendarPostPayload(marker, message, imageFile),
                                 onReady: posted => applyConfiguredAutoReactions(posted),
                             });
@@ -416,23 +442,48 @@ export async function checkFinishedGiveaways(client, activeGiveaways, now = new 
     }
 }
 
-async function checkScheduledGiveaways(client) {
+const DELETED_CHANNEL_ERROR_CODES = new Set([10003, 10004]); // Unknown Channel / Guild
+
+async function cancelScheduledGiveaway(pool, scheduled, reason, notify) {
+    await pool.query('DELETE FROM scheduled_giveaways WHERE id = $1', [scheduled.id]);
+    notify({
+        title: '予約抽選をキャンセルしました',
+        fields: [
+            { name: '景品', value: scheduled.prize },
+            { name: '理由', value: reason },
+            { name: 'サーバー / チャンネル', value: `${scheduled.guild_id} / ${scheduled.giveaway_channel_id}` },
+        ],
+    });
+}
+
+export async function checkScheduledGiveaways(client, {
+    getDue = get.dueScheduledGiveaways,
+    getPool = getDBPool,
+    deliverItem = deliverCalendarItem,
+    notify = logSystemNotice,
+} = {}) {
     const now = new Date();
-    const dueGiveaways = await get.dueScheduledGiveaways(now);
+    const dueGiveaways = await getDue(now);
     if (dueGiveaways.length === 0) return;
-    const pool = await getDBPool();
+    const pool = await getPool();
 
     for (const scheduled of dueGiveaways) {
         try {
             const startTime = new Date(scheduled.start_time);
             if (now.getTime() - startTime.getTime() > 60 * 60 * 1000) {
                 console.log(`[TaskMonitor] 予約抽選「${scheduled.prize}」(ID: ${scheduled.id})は開始時刻を1時間以上過ぎているため、自動的にキャンセルします。`);
-                await pool.query('DELETE FROM scheduled_giveaways WHERE id = $1', [scheduled.id]);
+                await cancelScheduledGiveaway(pool, scheduled, '開始時刻から1時間以内に開始できませんでした。', notify);
                 continue;
             }
-            const channel = await client.channels.fetch(scheduled.giveaway_channel_id).catch(() => null);
+            // Only a deleted channel cancels the reservation. Anything else
+            // (outage, missing access) throws and is retried every minute.
+            const channel = await client.channels.fetch(scheduled.giveaway_channel_id).catch(error => {
+                if (DELETED_CHANNEL_ERROR_CODES.has(Number(error?.code))) return null;
+                throw error;
+            });
             if (!channel) {
-                await pool.query('DELETE FROM scheduled_giveaways WHERE id = $1', [scheduled.id]);
+                console.warn(`[TaskMonitor] 予約抽選「${scheduled.prize}」(ID: ${scheduled.id})は投稿先チャンネルが削除されているため、キャンセルします。`);
+                await cancelScheduledGiveaway(pool, scheduled, '投稿先チャンネルが削除されています。', notify);
                 continue;
             }
             let endTime;
@@ -441,7 +492,7 @@ async function checkScheduledGiveaways(client) {
             } else {
                 endTime = new Date(Date.now() + scheduled.duration_hours * 60 * 60 * 1000);
             }
-            await deliverCalendarItem({
+            await deliverItem({
                 pool,
                 channel,
                 notificationKey: `scheduled:${scheduled.guild_id}:${scheduled.id}`,
@@ -545,10 +596,10 @@ async function runRecentGiveawayCheck(client) {
     await checkRecentGiveawayButtons(client, giveaways);
 }
 
-async function runLowFrequencyTasks(client) {
+async function runCalendarCheck(client) {
     try {
         await checkCalendarEvents(client);
-    } catch (error) { console.error('[TaskMonitor] 低頻度タスクループ中にエラー:', error); }
+    } catch (error) { console.error('[TaskMonitor] カレンダー確認中にエラー:', error); }
 }
 
 export async function cleanupExpiredJournals({ getPool = getDBPool, logger = console } = {}) {
@@ -599,7 +650,7 @@ async function runDailyTasks(client) {
 
 const monitorController = createMonitorController([
     { name: '高頻度', intervalMs: 1 * 60 * 1000, run: runHighFrequencyTasks },
-    { name: '低頻度', intervalMs: 10 * 60 * 1000, offsetMs: 20_000, run: runLowFrequencyTasks },
+    { name: 'カレンダー', intervalMs: 1 * 60 * 1000, offsetMs: 20_000, run: runCalendarCheck },
     { name: '抽選参加ボタン確認', intervalMs: 5 * 60 * 1000, offsetMs: 35_000, run: runRecentGiveawayCheck },
     { name: 'デイリー', intervalMs: 24 * 60 * 60 * 1000, run: runDailyTasks },
 ]);
@@ -607,7 +658,7 @@ const monitorController = createMonitorController([
 export function startMonitoring(client) {
     const started = monitorController.start(client);
     if (started) {
-        console.log('✅ タスク監視サービスを開始しました (高頻度: 1分, 抽選参加ボタン確認: 5分, 低頻度: 10分, デイリー)。');
+        console.log('✅ タスク監視サービスを開始しました (高頻度: 1分, カレンダー: 1分, 抽選参加ボタン確認: 5分, デイリー)。');
     }
     return started;
 }

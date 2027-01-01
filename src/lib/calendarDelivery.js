@@ -47,9 +47,17 @@ export function calendarPostPayload(marker, content, imageFile) {
     return { content, ...(imageFile ? { files: [imageFile] } : {}), embeds: [{ footer: { text: marker } }] };
 }
 
-export async function hasCalendarDeliveryAttempt(pool, notificationKey, slot) {
-    const result = await pool.query('SELECT 1 FROM calendar_giveaway_posts WHERE delivery_id = $1', [calendarDeliveryId(notificationKey, slot)]);
-    return result.rows.length > 0;
+// Returns the notification keys whose first message was already attempted.
+export async function loadAttemptedCalendarDeliveries(pool, notificationKeys) {
+    const keyByDeliveryId = new Map(notificationKeys.flatMap(key => (
+        ['prize:0', 'post'].map(slot => [calendarDeliveryId(key, slot), key])
+    )));
+    if (!keyByDeliveryId.size) return new Set();
+    const { rows } = await pool.query(
+        'SELECT delivery_id FROM calendar_giveaway_posts WHERE delivery_id = ANY($1::TEXT[])',
+        [[...keyByDeliveryId.keys()]],
+    );
+    return new Set(rows.map(row => keyByDeliveryId.get(row.delivery_id)));
 }
 
 export async function hasPostedCalendarDelivery(pool, notificationKey, slot) {
