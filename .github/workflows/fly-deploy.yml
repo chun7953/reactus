@@ -15,8 +15,13 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  admin-browser:
+    name: Admin Browser E2E
+    uses: ./.github/workflows/admin-e2e.yml
+
   deploy:
     name: Deploy app
+    needs: admin-browser
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

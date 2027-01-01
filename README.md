@@ -175,6 +175,8 @@ Reactusの全機能を使う場合、Botには対象チャンネルで次の権�
 
 PostgreSQLの接続文字列を `DATABASE_URL` に設定します。SupabaseなどのマネージドPostgreSQLも利用できます。
 
+接続は常にTLSで行い、サーバー証明書とホスト名を検証します。Supabaseのルート証明書は同梱しています。独自の認証局を使うPostgreSQLでは、その証明書のパスを `NODE_EXTRA_CA_CERTS` に設定してください。接続文字列の `sslmode` などのSSL指定は無視されます。
+
 ### 4. Google APIを準備
 
 Google Calendar連携を使う場合は、Google Cloudでサービスアカウントを作成し、Google Calendar APIを有効にします。Google Sheetsへのバックアップも使う場合はGoogle Sheets APIも有効にします。
@@ -257,7 +259,7 @@ npm start
 
 ## Fly.ioへデプロイ
 
-このリポジトリには `fly.toml` とGitHub ActionsのFly Deploy workflowが含まれています。現在の設定では東京リージョン、内部ポート8080、`/readyz` health checkを使用します。
+このリポジトリには `fly.toml` とGitHub ActionsのFly Deploy workflowが含まれています。現在の設定では東京リージョン、内部ポート8080、`/readyz` health checkを使用します。GitHub Actionsでは、管理画面のブラウザテストが成功した場合だけデプロイします。デプロイの直前には一時マシンでデータベースへの接続と証明書を確認し、失敗した場合は反映せずに中止します。
 
 Fly Secretsの例:
 

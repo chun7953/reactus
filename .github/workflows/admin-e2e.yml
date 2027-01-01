@@ -2,9 +2,8 @@ name: Admin Browser E2E
 
 on:
   pull_request:
-  push:
-    branches:
-      - main
+  # Fly Deploy runs these tests on main before it deploys.
+  workflow_call:
 
 permissions:
   contents: read
