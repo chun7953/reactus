@@ -1,7 +1,6 @@
 import { formatCalendarPostDescription, parseGiveawayPrizeLine } from './calendarDescription.js';
 import { eventMentionTokens, extractDiscordMentions } from './calendarMentions.js';
-
-export const DISCORD_CONTENT_LIMIT = 2000;
+import { DISCORD_CONTENT_LIMIT } from './discordText.js';
 
 export function buildCalendarPostContent({ title, description, mentionTokens = [] }) {
     const mentions = new Set(mentionTokens);

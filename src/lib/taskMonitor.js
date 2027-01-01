@@ -37,6 +37,7 @@ import { eventMentionTokens } from './calendarMentions.js';
 import { buildCalendarPostContent, parseCalendarGiveaway } from './calendarPostContent.js';
 import { calendarDisplaySummary, resolveMonitorRoute } from './calendarRouting.js';
 import { calendarEventTime } from './calendarScheduling.js';
+import { giveawayTitle, joinIntoMessages } from './discordText.js';
 import { monitorsForActiveGuilds } from './calendarMonitorScope.js';
 import { createCalendarEventsRunLoader } from './calendarEventsRunCache.js';
 
@@ -248,7 +249,7 @@ async function checkCalendarEvents(client) {
                                         startTime,
                                         buildPayload: marker => {
                                             const giveawayEmbed = new EmbedBuilder()
-                                                .setTitle(`🎉 景品: ${prizeInfo.prize}`)
+                                                .setTitle(giveawayTitle(prizeInfo.prize))
                                                 .setDescription(`リアクションを押して参加しよう！\n**終了日時: <t:${Math.floor(endTime.getTime() / 1000)}:F>**`)
                                                 .addFields({ name: '当選者数', value: `${prizeInfo.winners}名`, inline: true })
                                                 .setColor(0x5865F2).setTimestamp(endTime)
@@ -345,66 +346,91 @@ export async function checkFinishedGiveaways(client, activeGiveaways, now = new 
 
             // Step 2: Deliver the winner announcement idempotently via the durable journal.
             // If a previous run already committed POSTED before crashing, skip sending.
+            // Close to 90 mentions no longer fit in one message; the rest follow in
+            // messages of their own, each with its own journal slot.
             const resultKey = giveawayResultNotificationKey(giveaway.message_id);
+            const mentions = winners.map(id => `<@${id}>`);
+            const mentionMessages = joinIntoMessages(mentions, ' ');
+            const pending = [];
+            for (let index = 0; index < Math.max(1, mentionMessages.length); index += 1) {
+                const slot = index === 0 ? 'result' : `result:${index}`;
+                if (!await checkPosted(pool, resultKey, slot)) pending.push({ index, slot });
+            }
+            let announced = pending[0]?.index !== 0;
             let channel = null;
-            const alreadyPostedId = await checkPosted(pool, resultKey, 'result');
-            if (!alreadyPostedId) {
-                try {
+            let unresolved = false;
+            try {
+                if (pending.length > 0) {
                     channel = await client.channels.fetch(giveaway.channel_id);
                     if (!channel) {
                         const notFoundError = new Error(`Channel ${giveaway.channel_id} not found`);
                         notFoundError.code = 10003;
                         throw notFoundError;
                     }
-                } catch (channelError) {
-                    if (isPermanentGiveawayDeliveryError(channelError)) {
-                        logger.error(`抽選 ${candidate.message_id} のチャンネル取得が恒久失敗したため ERRORED に設定:`, channelError);
-                        await failClaimedGiveaway(pool, giveaway.message_id);
-                    } else {
-                        logger.warn(`抽選 ${candidate.message_id} のチャンネル取得が一時失敗したため再試行します:`, channelError?.message || channelError);
-                        await releaseClaimedGiveaway(pool, giveaway.message_id);
-                    }
+                }
+            } catch (channelError) {
+                if (!isPermanentGiveawayDeliveryError(channelError)) {
+                    logger.warn(`抽選 ${candidate.message_id} のチャンネル取得が一時失敗したため再試行します:`, channelError?.message || channelError);
+                    await releaseClaimedGiveaway(pool, giveaway.message_id);
                     continue;
                 }
+                if (!announced) {
+                    logger.error(`抽選 ${candidate.message_id} のチャンネル取得が恒久失敗したため ERRORED に設定:`, channelError);
+                    await failClaimedGiveaway(pool, giveaway.message_id);
+                    continue;
+                }
+                logger.error(`抽選 ${candidate.message_id} の追加メンションを送れません (当選結果は投稿済み):`, channelError);
+                pending.length = 0;
+            }
 
-                const winnerMentions = winners.map(id => `<@${id}>`).join(' ');
+            for (const { index, slot } of pending) {
                 try {
                     await deliverItem({
                         pool,
                         channel,
                         notificationKey: resultKey,
-                        slot: 'result',
+                        slot,
                         startTime: giveaway.end_time,
                         buildPayload: marker => {
                             const resultEmbed = new EmbedBuilder()
-                                .setTitle(`🎉 抽選終了: ${giveaway.prize}`)
                                 .setColor(0x2ECC71)
-                                .setTimestamp(new Date(giveaway.end_time))
                                 .setFooter({ text: marker });
-                            if (winners.length > 0) {
-                                resultEmbed.setDescription(`**当選者:**\n${winnerMentions}\n\nおめでとうございます！🎉`);
+                            if (index > 0) {
+                                resultEmbed.setTitle(giveawayTitle(giveaway.prize, { prefix: '🎉 当選者の続き: ' }));
                             } else {
-                                resultEmbed.setDescription('参加者がいなかったため、当選者はいません。');
+                                resultEmbed
+                                    .setTitle(giveawayTitle(giveaway.prize, { prefix: '🎉 抽選終了: ' }))
+                                    .setTimestamp(new Date(giveaway.end_time))
+                                    .setDescription(winners.length > 0
+                                        ? `**当選者:**\n${mentions.join(' ')}\n\nおめでとうございます！🎉`
+                                        : '参加者がいなかったため、当選者はいません。');
                             }
                             return {
-                                ...(winnerMentions ? { content: winnerMentions } : {}),
+                                ...(mentionMessages[index] ? { content: mentionMessages[index] } : {}),
                                 embeds: [resultEmbed],
                             };
                         },
                         logger,
                     });
+                    announced = true;
                 } catch (deliveryError) {
-                    if (isPermanentGiveawayDeliveryError(deliveryError)) {
-                        logger.error(`抽選 ${candidate.message_id} の結果配信が恒久失敗したため ERRORED に設定:`, deliveryError);
-                        await failClaimedGiveaway(pool, giveaway.message_id);
-                    } else {
+                    if (!isPermanentGiveawayDeliveryError(deliveryError)) {
                         // Transient failure (network timeout, 5xx, active claim, history error):
                         // keep ENDING so recovery reconciles safely against Discord history.
                         logger.warn(`抽選 ${candidate.message_id} の結果配信が一時失敗しました (安全復旧待ち):`, deliveryError?.message || deliveryError);
+                        unresolved = true;
+                    } else if (announced) {
+                        // The result post already names every winner; only the ping is lost.
+                        logger.error(`抽選 ${candidate.message_id} の追加メンションを送れません (当選結果は投稿済み):`, deliveryError);
+                    } else {
+                        logger.error(`抽選 ${candidate.message_id} の結果配信が恒久失敗したため ERRORED に設定:`, deliveryError);
+                        await failClaimedGiveaway(pool, giveaway.message_id);
+                        unresolved = true;
                     }
-                    continue;
+                    break;
                 }
             }
+            if (unresolved) continue;
 
             // Step 3: Delivery is durably POSTED; finalize giveaway state to ENDED.
             await completeClaimedGiveaway(pool, giveaway.message_id, winners);
@@ -491,7 +517,7 @@ export async function checkScheduledGiveaways(client, {
                 startTime: scheduled.start_time,
                 buildPayload: marker => {
                     const giveawayEmbed = new EmbedBuilder()
-                        .setTitle(`🎉 景品: ${scheduled.prize}`)
+                        .setTitle(giveawayTitle(scheduled.prize))
                         .setDescription(`リアクションを押して参加しよう！\n**終了日時: <t:${Math.floor(endTime.getTime() / 1000)}:F>**`)
                         .addFields({ name: '当選者数', value: `${scheduled.winner_count}名`, inline: true })
                         .setColor(0x5865F2).setTimestamp(endTime)

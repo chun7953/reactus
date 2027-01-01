@@ -18,6 +18,7 @@ import {
     storeCalendarPostImage,
 } from '../../lib/calendarPostAssets.js';
 import { assertCalendarContentFits } from '../../lib/calendarPostContent.js';
+import { assertPrizeLength, joinIntoMessages, MAX_PRIZE_LENGTH, truncateText } from '../../lib/discordText.js';
 import { resolveCalendarEventPrivateProperties } from '../../lib/calendarEventMetadata.js';
 import {
     buildCalendarRoutingProperties,
@@ -236,6 +237,18 @@ async function insertWithOptionalImage({ interaction, calendar, auth, monitor, t
     }
 }
 
+// Long titles push twenty rows past one message, so the list may span several.
+export function buildCalendarListMessages(rows) {
+    const lines = rows.slice(0, 20).map(({ event, start, route, privateProperties }) => {
+        const series = event.recurringEventId ? ' 🔁' : '';
+        const image = privateProperties.reactusAssetId ? ' 🖼️' : '';
+        const title = truncateText(calendarDisplaySummary(event, route), MAX_PRIZE_LENGTH);
+        return `<t:${Math.floor(start.getTime() / 1000)}:f>${series}${image} **${title}**\nID: \`${event.id}\``;
+    });
+    if (rows.length > 20) lines.push(`…ほか ${rows.length - 20} 件`);
+    return joinIntoMessages(lines, '\n\n');
+}
+
 export default {
     data: new SlashCommandBuilder()
         .setName('calendarpost')
@@ -259,13 +272,13 @@ export default {
             subcommand
                 .setName('giveaway')
                 .setDescription('期間付き抽選をカレンダーへ登録します。')
-                .addStringOption(option => option.setName('prize').setDescription('景品').setRequired(true))
+                .addStringOption(option => option.setName('prize').setDescription('景品').setMaxLength(MAX_PRIZE_LENGTH).setRequired(true))
                 .addIntegerOption(option => option.setName('winners').setDescription('当選人数').setRequired(true).setMinValue(1).setMaxValue(100))
                 .addStringOption(option => option.setName('start_time').setDescription('抽選開始日時 (例: 2026-09-19 22:00)').setRequired(true))
                 .addStringOption(option => option.setName('end_time').setDescription('抽選終了日時 (例: 2026-09-20 22:00)').setRequired(true))
-                .addStringOption(option => option.setName('prize2').setDescription('追加景品2'))
+                .addStringOption(option => option.setName('prize2').setDescription('追加景品2').setMaxLength(MAX_PRIZE_LENGTH))
                 .addIntegerOption(option => option.setName('winners2').setDescription('追加景品2の当選人数').setMinValue(1).setMaxValue(100))
-                .addStringOption(option => option.setName('prize3').setDescription('追加景品3'))
+                .addStringOption(option => option.setName('prize3').setDescription('追加景品3').setMaxLength(MAX_PRIZE_LENGTH))
                 .addIntegerOption(option => option.setName('winners3').setDescription('追加景品3の当選人数').setMinValue(1).setMaxValue(100))
                 .addStringOption(option => option.setName('message').setDescription('抽選と一緒に投稿する本文'))
                 .addAttachmentOption(option => option.setName('image').setDescription('抽選と一緒に投稿する画像'));
@@ -376,6 +389,7 @@ export default {
                     }
                 }
                 const activePrizes = prizes.filter(([prize, winners]) => prize && winners);
+                prizes.forEach(([prize], index) => assertPrizeLength(prize, `景品${index + 1}`));
                 const prizeLines = activePrizes.map(([prize, winners]) => `【${prize.trim()}/${winners}】`);
                 const message = interaction.options.getString('message') || '';
                 const mentionRole = interaction.options.getRole('mention_role');
@@ -452,13 +466,12 @@ export default {
                 rows.sort((a, b) => a.start - b.start);
                 if (rows.length === 0) return interaction.editReply(`今後${days}日以内の自動投稿予定はありません。`);
 
-                const lines = rows.slice(0, 20).map(({ event, start, route, privateProperties }) => {
-                    const series = event.recurringEventId ? ' 🔁' : '';
-                    const image = privateProperties.reactusAssetId ? ' 🖼️' : '';
-                    return `<t:${Math.floor(start.getTime() / 1000)}:f>${series}${image} **${calendarDisplaySummary(event, route)}**\nID: \`${event.id}\``;
-                });
-                if (rows.length > 20) lines.push(`…ほか ${rows.length - 20} 件`);
-                return interaction.editReply(lines.join('\n\n'));
+                const [first, ...rest] = buildCalendarListMessages(rows);
+                await interaction.editReply(first);
+                for (const content of rest) {
+                    await interaction.followUp({ content, flags: [MessageFlags.Ephemeral] });
+                }
+                return;
             }
 
             if (subcommand === 'delete') {
