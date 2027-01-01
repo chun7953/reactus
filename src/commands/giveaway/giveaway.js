@@ -12,18 +12,24 @@ import {
     runExclusiveGiveawayMessageOp,
 } from '../../lib/giveawayMessageSync.js';
 import { hasGiveawayPermission } from '../../lib/permissionUtils.js';
+import { giveawayTitle, joinIntoMessages, MAX_PRIZE_LENGTH, truncateText } from '../../lib/discordText.js';
 
-function appendChunkedFields(embed, fieldName, entries) {
-    let current = '';
+// An embed holds 6000 characters in total; leave room for headings and counts.
+const LIST_EMBED_BUDGET = 5500;
+const LIST_FIELD_LIMIT = 1024;
+
+// Adds as many entries as the budget allows, then counts the rest.
+function appendListFields(embed, fieldName, entries, budget) {
+    const shown = [];
+    let used = 0;
     for (const entry of entries) {
-        if (current && current.length + entry.length > 1024) {
-            embed.addFields({ name: fieldName, value: current, inline: false });
-            current = '';
-        }
-        current += entry.length > 1024 ? `${entry.slice(0, 1023)}…` : entry;
+        if (used + entry.length > budget) break;
+        shown.push(entry);
+        used += entry.length;
     }
-    if (current) {
-        embed.addFields({ name: fieldName, value: current, inline: false });
+    if (shown.length < entries.length) shown.push(`…ほか ${entries.length - shown.length} 件`);
+    for (const value of joinIntoMessages(shown, '', LIST_FIELD_LIMIT)) {
+        embed.addFields({ name: fieldName, value, inline: false });
     }
 }
 
@@ -34,14 +40,14 @@ export default {
         .addSubcommand(subcommand => subcommand
             .setName('start')
             .setDescription('新しい抽選をすぐに開始します。')
-            .addStringOption(option => option.setName('prize').setDescription('賞品').setRequired(true))
+            .addStringOption(option => option.setName('prize').setDescription('賞品').setMaxLength(MAX_PRIZE_LENGTH).setRequired(true))
             .addIntegerOption(option => option.setName('winners').setDescription('当選者数').setRequired(true).setMinValue(1).setMaxValue(100))
             .addStringOption(option => option.setName('duration').setDescription('期間 (例: 10m, 1h, 2d)').setRequired(false))
             .addStringOption(option => option.setName('end_time').setDescription('終了日時 (例: 2025-07-22 21:00)').setRequired(false)))
         .addSubcommand(subcommand => subcommand
             .setName('schedule')
             .setDescription('未来の指定した日時に抽選を開始するよう予約します。')
-            .addStringOption(option => option.setName('prize').setDescription('賞品').setRequired(true))
+            .addStringOption(option => option.setName('prize').setDescription('賞品').setMaxLength(MAX_PRIZE_LENGTH).setRequired(true))
             .addIntegerOption(option => option.setName('winners').setDescription('当選者数').setRequired(true).setMinValue(1).setMaxValue(100))
             .addStringOption(option => option.setName('start_time').setDescription('開始日時 (例: 2025-07-22 21:00)').setRequired(true))
             .addStringOption(option => option.setName('duration').setDescription('期間 (例: 1h, 2d)').setRequired(false))
@@ -77,6 +83,7 @@ export default {
                 .addStringOption(option =>
                     option.setName('prize')
                         .setDescription('新しい賞品')
+                        .setMaxLength(MAX_PRIZE_LENGTH)
                         .setRequired(false))
                 .addIntegerOption(option =>
                     option.setName('winners')
@@ -117,6 +124,7 @@ export default {
             const endTimeStr = interaction.options.getString('end_time');
             const channel = interaction.channel;
             if (!prize) { return interaction.editReply('エラー: 賞品名を入力してください。'); }
+            if (prize.length > MAX_PRIZE_LENGTH) { return interaction.editReply(`エラー: 賞品名は${MAX_PRIZE_LENGTH}文字以内で入力してください。`); }
             if (!Number.isInteger(winnerCount) || winnerCount < 1 || winnerCount > 100) {
                 return interaction.editReply('エラー: 当選者数は1〜100人で指定してください。');
             }
@@ -135,7 +143,7 @@ export default {
             }
 
             const giveawayEmbed = new EmbedBuilder()
-                .setTitle(`🎉 景品: ${prize}`)
+                .setTitle(giveawayTitle(prize))
                 .setDescription(`下のボタンを押して参加しよう！\n**終了日時: <t:${Math.floor(endTime.getTime() / 1000)}:F>**`)
                 .addFields(
                     { name: '当選者数', value: `${winnerCount}名`, inline: true },
@@ -180,6 +188,7 @@ export default {
             const durationStr = interaction.options.getString('duration');
             const endTimeStr = interaction.options.getString('end_time');
             if (!prize) { return interaction.editReply('エラー: 賞品名を入力してください。'); }
+            if (prize.length > MAX_PRIZE_LENGTH) { return interaction.editReply(`エラー: 賞品名は${MAX_PRIZE_LENGTH}文字以内で入力してください。`); }
             if (!Number.isInteger(winnerCount) || winnerCount < 1 || winnerCount > 100) {
                 return interaction.editReply('エラー: 当選者数は1〜100人で指定してください。');
             }
@@ -221,19 +230,28 @@ export default {
                 if (participants.length < giveaway.winner_count) { return interaction.editReply('エラー: 当選者数より参加者が少ないため、再抽選できません。'); }
 
                 const newWinnerIds = pickRandomWinners(participants, giveaway.winner_count);
-                const newWinnerMentions = newWinnerIds.map(id => `<@${id}>`).join(' ');
+                const mentions = newWinnerIds.map(id => `<@${id}>`);
+                const newWinnerMentions = mentions.join(' ');
+                // Close to 90 mentions no longer fit in one message.
+                const [firstMentions, ...moreMentions] = joinIntoMessages(mentions, ' ');
 
                 await channel.send({
-                    content: newWinnerMentions,
+                    content: firstMentions,
                     embeds: [
                         new EmbedBuilder()
-                            .setTitle(`🎉 景品: ${giveaway.prize} の再抽選結果！`)
+                            .setTitle(giveawayTitle(giveaway.prize, { suffix: ' の再抽選結果！' }))
                             .setDescription(`新しい当選者は ${newWinnerMentions} です！おめでとうございます🎉`)
                             .setColor(0x2ECC71)
                             .setTimestamp(),
                     ],
                 });
                 await pool.query("UPDATE giveaways SET winners = $1 WHERE message_id = $2 AND guild_id = $3", [newWinnerIds, messageId, interaction.guildId]);
+                try {
+                    for (const content of moreMentions) await channel.send({ content });
+                } catch (error) {
+                    console.error('再抽選の当選者への追加メンションに失敗:', error);
+                    return interaction.editReply('✅ 新しい当選者を再抽選しました。ただし、一部の当選者にメンションを送れませんでした。全員の名前は結果の投稿に載っています。');
+                }
                 await interaction.editReply('✅ 新しい当選者を再抽選しました。');
             } catch (error) { console.error('再抽選の処理中にエラー:', error); await interaction.editReply('再抽選の処理中にエラーが発生しました。'); }
         } else if (subcommand === 'list') {
@@ -248,21 +266,11 @@ export default {
                 .setTitle('🎁 抽選一覧')
                 .setColor(0x5865F2);
 
-            if (activeGiveaways.length > 0) {
-                appendChunkedFields(
-                    embed,
-                    '🚀 進行中の抽選',
-                    activeGiveaways.map(g => `**${g.prize}**\n- [メッセージに飛ぶ](https://discord.com/channels/${g.guild_id}/${g.channel_id}/${g.message_id})\n- 終了日時: <t:${Math.floor(new Date(g.end_time).getTime() / 1000)}:F>\n\n`),
-                );
-            }
-
-            if (scheduledGiveaways.length > 0) {
-                appendChunkedFields(
-                    embed,
-                    '⏰ 予約中の抽選',
-                    scheduledGiveaways.slice(0, 10).map(s => `**${s.prize}** (ID: \`${s.id}\`)\n- 当選者数: ${s.winner_count}名\n- 開始日時: <t:${Math.floor(new Date(s.start_time).getTime() / 1000)}:F>\n- チャンネル: <#${s.giveaway_channel_id}>\n\n`),
-                );
-            }
+            const activeEntries = activeGiveaways.map(g => `**${truncateText(g.prize, MAX_PRIZE_LENGTH)}**\n- [メッセージに飛ぶ](https://discord.com/channels/${g.guild_id}/${g.channel_id}/${g.message_id})\n- 終了日時: <t:${Math.floor(new Date(g.end_time).getTime() / 1000)}:F>\n\n`);
+            const scheduledEntries = scheduledGiveaways.slice(0, 10).map(s => `**${truncateText(s.prize, MAX_PRIZE_LENGTH)}** (ID: \`${s.id}\`)\n- 当選者数: ${s.winner_count}名\n- 開始日時: <t:${Math.floor(new Date(s.start_time).getTime() / 1000)}:F>\n- チャンネル: <#${s.giveaway_channel_id}>\n\n`);
+            const scheduledLength = scheduledEntries.join('').length;
+            appendListFields(embed, '🚀 進行中の抽選', activeEntries, LIST_EMBED_BUDGET - scheduledLength);
+            appendListFields(embed, '⏰ 予約中の抽選', scheduledEntries, scheduledLength);
 
             await interaction.editReply({ embeds: [embed] });
         } else if (subcommand === 'restore') {
@@ -360,7 +368,7 @@ export default {
                 }
 
                 const newEmbed = new EmbedBuilder()
-                    .setTitle(`🎉 景品: ${giveaway.prize}`)
+                    .setTitle(giveawayTitle(giveaway.prize))
                     .setDescription(`下のボタンを押して参加しよう！\n**終了日時: <t:${Math.floor(finalEndTime.getTime() / 1000)}:F>**`)
                     .setColor(0x5865F2)
                     .setTimestamp(finalEndTime)
@@ -422,6 +430,7 @@ export default {
 
             if (newPrizeRaw !== null) {
                 if (!newPrize) return interaction.editReply('エラー: 新しい賞品名は空にできません。');
+                if (newPrize.length > MAX_PRIZE_LENGTH) return interaction.editReply(`エラー: 新しい賞品名は${MAX_PRIZE_LENGTH}文字以内で入力してください。`);
                 updateFields.push(`prize = $${paramIndex++}`);
                 updateValues.push(newPrize);
             }

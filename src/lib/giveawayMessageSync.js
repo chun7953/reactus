@@ -1,4 +1,5 @@
 import { EmbedBuilder } from 'discord.js';
+import { giveawayTitle } from './discordText.js';
 
 export const GIVEAWAY_DISPLAY_COOLDOWN_MS = 2000;
 
@@ -91,7 +92,7 @@ export function buildRunningGiveawayEmbed(giveaway, existingEmbed, fallbackHost,
         ? EmbedBuilder.from(existingEmbed)
         : new EmbedBuilder().setColor(0x5865F2);
 
-    embed.setTitle(`🎉 景品: ${giveaway.prize}`);
+    embed.setTitle(giveawayTitle(giveaway.prize));
     if (updateDetails && hasValidEnd) {
         embed
             .setDescription(`下のボタンを押して参加しよう！\n**終了日時: <t:${Math.floor(endTime.getTime() / 1000)}:F>**`)
@@ -113,7 +114,7 @@ export function buildEndedGiveawayEmbed(giveaway, winners, existingEmbed) {
     const winnerMentions = (Array.isArray(winners) ? winners : []).map(id => `<@${id}>`).join(' ');
     const baseEmbed = existingEmbed
         ? EmbedBuilder.from(existingEmbed)
-        : new EmbedBuilder().setTitle(`🎉 景品: ${giveaway.prize}`);
+        : new EmbedBuilder().setTitle(giveawayTitle(giveaway.prize));
 
     return baseEmbed
         .setDescription(`**終了しました**\n参加者: ${participantsCount}名\n当選者: ${winnerMentions || 'なし'}`)

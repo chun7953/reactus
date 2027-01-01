@@ -24,6 +24,7 @@ import {
     storeCalendarPostImage,
 } from '../../lib/calendarPostAssets.js';
 import { assertCalendarContentFits } from '../../lib/calendarPostContent.js';
+import { assertPrizeLength, MAX_PRIZE_LENGTH } from '../../lib/discordText.js';
 import { resolveCalendarEventPrivateProperties } from '../../lib/calendarEventMetadata.js';
 import {
     buildCalendarRoutingProperties,
@@ -284,11 +285,11 @@ export default {
             addCommonEditOptions(subcommand
                 .setName('giveaway')
                 .setDescription('期間付き抽選を編集します。'))
-                .addStringOption(option => option.setName('prize').setDescription('景品1'))
+                .addStringOption(option => option.setName('prize').setDescription('景品1').setMaxLength(MAX_PRIZE_LENGTH))
                 .addIntegerOption(option => option.setName('winners').setDescription('景品1の当選人数').setMinValue(1).setMaxValue(100))
-                .addStringOption(option => option.setName('prize2').setDescription('景品2'))
+                .addStringOption(option => option.setName('prize2').setDescription('景品2').setMaxLength(MAX_PRIZE_LENGTH))
                 .addIntegerOption(option => option.setName('winners2').setDescription('景品2の当選人数').setMinValue(1).setMaxValue(100))
-                .addStringOption(option => option.setName('prize3').setDescription('景品3'))
+                .addStringOption(option => option.setName('prize3').setDescription('景品3').setMaxLength(MAX_PRIZE_LENGTH))
                 .addIntegerOption(option => option.setName('winners3').setDescription('景品3の当選人数').setMinValue(1).setMaxValue(100))
                 .addBooleanOption(option => option.setName('remove_extra_prizes').setDescription('景品2以降をすべて削除'))
                 .addStringOption(option => option.setName('message').setDescription('新しい抽選本文'))
@@ -420,6 +421,9 @@ export default {
                 const legacyDescription = parsedExisting.prizes.length > 0
                     ? (target.event.description || '')
                     : `【${calendarDisplaySummary(target.event, route) || 'プレゼント'}/1】${target.event.description ? `\n${target.event.description}` : ''}`;
+                ['prize', 'prize2', 'prize3'].forEach((name, index) => (
+                    assertPrizeLength(interaction.options.getString(name), `景品${index + 1}`)
+                ));
                 const edited = editGiveawayDescription({
                     description: legacyDescription,
                     prize: interaction.options.getString('prize'),

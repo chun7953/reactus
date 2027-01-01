@@ -1,5 +1,6 @@
 import { createCalendar } from './googleRestClient.js';
 import { initializeSheetsAPI } from './sheetsAPI.js';
+import { assertPrizeLength } from './discordText.js';
 import { buildRecurrence, parseJstDateTime } from './calendarScheduling.js';
 
 export async function createGoogleCalendarClient() {
@@ -43,6 +44,7 @@ export function normalizeWebPrizes(rawPrizes) {
         const prize = String(entry?.name || '').trim();
         const winners = Number(entry?.winners);
         if (!prize) throw new Error(`景品${index + 1}の名前を入力してください。`);
+        assertPrizeLength(prize, `景品${index + 1}`);
         if (!Number.isInteger(winners) || winners < 1 || winners > 100) {
             throw new Error(`景品${index + 1}の当選人数は1〜100人で指定してください。`);
         }
