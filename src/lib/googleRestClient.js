@@ -9,6 +9,9 @@
 // - query arrays serialized as repeated keys (privateExtendedProperty, ranges)
 // - retries for idempotent methods: 3 on 408/429/5xx and 2 on network errors,
 //   with the SDK's 100ms / 500ms / 1500ms backoff
+// - a per-call `{ timeout }` second argument. It bounds the whole call,
+//   including retries and reading the body, so a stalled Google connection
+//   cannot hold up the calendar monitor.
 import { createSign } from 'node:crypto';
 
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
@@ -19,6 +22,8 @@ const TOKEN_LIFETIME_SECONDS = 3600;
 const RETRY_METHODS = new Set(['GET', 'HEAD', 'PUT', 'OPTIONS', 'DELETE']);
 const MAX_STATUS_RETRIES = 3;
 const MAX_NETWORK_RETRIES = 2;
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const TOKEN_REQUEST_TIMEOUT_MS = 10_000;
 
 function base64Url(value) {
     return Buffer.from(value).toString('base64url');
@@ -94,6 +99,29 @@ export function createGoogleApiError(response, data, config = {}) {
     return error;
 }
 
+function createTimeoutError(timeoutMs, config) {
+    // A timed-out write may still have been applied by Google.
+    const advice = config.method === 'GET' || config.url === TOKEN_URL
+        ? '少し待ってもう一度お試しください。'
+        : '変更が反映されていないか確認してから、もう一度お試しください。';
+    const error = new Error(`Googleからの応答が${Math.ceil(timeoutMs / 1000)}秒以内に返りませんでした。${advice}`);
+    error.name = 'GoogleApiTimeoutError';
+    error.code = 'ETIMEDOUT';
+    error.config = config;
+    return error;
+}
+
+// Runs one logical request under a single deadline shared by all attempts.
+async function withDeadline(timeoutMs, config, run) {
+    const signal = AbortSignal.timeout(timeoutMs);
+    try {
+        return await run(signal);
+    } catch (error) {
+        if (signal.aborted && error?.name !== 'GoogleApiError') throw createTimeoutError(timeoutMs, config);
+        throw error;
+    }
+}
+
 function buildUrl(url, params) {
     const target = new URL(url);
     for (const [key, value] of Object.entries(params || {})) {
@@ -107,7 +135,7 @@ function buildUrl(url, params) {
     return target.toString();
 }
 
-async function sendWithRetry(send, method, { wait }) {
+async function sendWithRetry(send, method, { wait, signal }) {
     let attempt = 0;
     let networkRetries = 0;
     for (;;) {
@@ -115,7 +143,8 @@ async function sendWithRetry(send, method, { wait }) {
         try {
             response = await send();
         } catch (error) {
-            if (RETRY_METHODS.has(method) && networkRetries < MAX_NETWORK_RETRIES && error?.name !== 'AbortError' && error?.name !== 'GoogleApiError') {
+            if (!signal.aborted && RETRY_METHODS.has(method) && networkRetries < MAX_NETWORK_RETRIES && error?.name !== 'AbortError'
+                && error?.name !== 'GoogleApiError' && error?.name !== 'GoogleApiTimeoutError') {
                 await wait(retryDelayMs(attempt));
                 attempt += 1;
                 networkRetries += 1;
@@ -159,15 +188,20 @@ export function createServiceAccountAuth({
             grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
             assertion,
         });
-        const response = await sendWithRetry(() => fetchImpl(TOKEN_URL, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-            body,
-        }), 'POST', { wait });
-        const data = await parseBody(response);
-        if (!response.ok || !data?.access_token) {
-            throw createGoogleApiError(response, data, { method: 'POST', url: TOKEN_URL });
-        }
+        const config = { method: 'POST', url: TOKEN_URL };
+        const data = await withDeadline(TOKEN_REQUEST_TIMEOUT_MS, config, async signal => {
+            const response = await sendWithRetry(() => fetchImpl(TOKEN_URL, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                body,
+                signal,
+            }), 'POST', { wait, signal });
+            const payload = await parseBody(response);
+            if (!response.ok || !payload?.access_token) {
+                throw createGoogleApiError(response, payload, config);
+            }
+            return payload;
+        });
         cachedToken = data.access_token;
         expiresAt = now() + (Number(data.expires_in) || TOKEN_LIFETIME_SECONDS) * 1000;
         return cachedToken;
@@ -183,25 +217,27 @@ export function createServiceAccountAuth({
         return pendingToken;
     }
 
-    async function request({ method = 'GET', url, params, data } = {}) {
+    async function request({ method = 'GET', url, params, data, timeout = DEFAULT_REQUEST_TIMEOUT_MS } = {}) {
         const upperMethod = method.toUpperCase();
         const target = buildUrl(url, params);
         const hasBody = data !== undefined;
-        const response = await sendWithRetry(async () => {
-            const token = await getAccessToken();
-            const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
-            if (hasBody) headers['Content-Type'] = 'application/json';
-            return fetchImpl(target, {
-                method: upperMethod,
-                headers,
-                body: hasBody ? JSON.stringify(data) : undefined,
-            });
-        }, upperMethod, { wait });
-        const body = await parseBody(response);
-        if (!response.ok) {
-            throw createGoogleApiError(response, body, { method: upperMethod, url: target });
-        }
-        return { data: body, status: response.status, headers: headersToObject(response.headers) };
+        const config = { method: upperMethod, url: target };
+        return withDeadline(timeout, config, async signal => {
+            const response = await sendWithRetry(async () => {
+                const token = await getAccessToken();
+                const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+                if (hasBody) headers['Content-Type'] = 'application/json';
+                return fetchImpl(target, {
+                    method: upperMethod,
+                    headers,
+                    body: hasBody ? JSON.stringify(data) : undefined,
+                    signal,
+                });
+            }, upperMethod, { wait, signal });
+            const body = await parseBody(response);
+            if (!response.ok) throw createGoogleApiError(response, body, config);
+            return { data: body, status: response.status, headers: headersToObject(response.headers) };
+        });
     }
 
     return { email: clientEmail, getAccessToken, request };
@@ -221,13 +257,14 @@ function splitParams(params = {}, pathKeys) {
 }
 
 function endpoint(auth, method, base, pathKeys, buildPath) {
-    return (params = {}) => {
+    return (params = {}, { timeout } = {}) => {
         const { pathValues, query, requestBody } = splitParams(params, pathKeys);
         return auth.request({
             method,
             url: `${base}${buildPath(pathValues)}`,
             params: query,
             data: requestBody,
+            timeout,
         });
     };
 }

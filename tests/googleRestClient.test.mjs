@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { generateKeyPairSync, createVerify } from 'node:crypto';
+import { createServer } from 'node:http';
 
 import {
     createCalendar,
@@ -228,4 +229,52 @@ test('Reactus runtime no longer depends on the googleapis SDK', async () => {
     const { readFile } = await import('node:fs/promises');
     const pkg = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
     assert.equal(pkg.dependencies.googleapis, undefined);
+});
+
+test('a stalled Google response is aborted at the per-call timeout, headers or body', async () => {
+    const server = createServer((req, res) => {
+        // "/body" sends headers and a partial body, then stalls; others never answer.
+        if (req.url.includes('body')) {
+            res.writeHead(200, { 'content-type': 'application/json' });
+            res.write('{"items":');
+        }
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    let apiCalls = 0;
+    const calendar = createCalendar({
+        auth: makeAuth((url, init) => {
+            const target = new URL(url);
+            if (target.pathname === '/token') return Promise.resolve(jsonResponse(200, { access_token: 't', expires_in: 3600 }));
+            apiCalls += 1;
+            return fetch(`http://127.0.0.1:${server.address().port}${target.pathname}`, init);
+        }),
+    });
+    try {
+        for (const calendarId of ['headers', 'body']) {
+            apiCalls = 0;
+            const startedAt = Date.now();
+            await assert.rejects(
+                calendar.events.list({ calendarId }, { timeout: 150 }),
+                { name: 'GoogleApiTimeoutError', code: 'ETIMEDOUT' },
+            );
+            assert.ok(Date.now() - startedAt < 2000);
+            assert.equal(apiCalls, 1, 'the deadline covers all attempts, so a timeout is not retried');
+        }
+    } finally {
+        server.closeAllConnections();
+        server.close();
+    }
+});
+
+test('calls without an explicit timeout still carry an abort signal, including the token request', async () => {
+    const signals = [];
+    const calendar = createCalendar({
+        auth: makeAuth(async (url, init) => {
+            signals.push(init.signal);
+            return jsonResponse(200, { access_token: 't', expires_in: 3600, items: [] });
+        }),
+    });
+    await calendar.events.list({ calendarId: 'c' });
+    assert.equal(signals.length, 2);
+    assert.ok(signals.every(signal => signal instanceof AbortSignal));
 });
