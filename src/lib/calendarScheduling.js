@@ -45,6 +45,25 @@ export function formatJstDateTime(date) {
     return `${value.year}-${value.month}-${value.day}T${value.hour}:${value.minute}:${value.second}+09:00`;
 }
 
+// All-day events carry only a date, which means midnight in Japan here.
+export function calendarTimeValue(value) {
+    return value?.dateTime || (value?.date ? `${value.date}T00:00:00+09:00` : null);
+}
+
+export function calendarEventTime(value) {
+    return new Date(calendarTimeValue(value) ?? NaN);
+}
+
+// events.patch merges nested fields, so turning an all-day event into a timed
+// one has to clear the date it replaces.
+export function timedEventTime(date, replaced = null) {
+    return {
+        dateTime: formatJstDateTime(date),
+        timeZone: 'Asia/Tokyo',
+        ...(replaced?.date ? { date: null } : {}),
+    };
+}
+
 function parseRepeatUntil(value) {
     const match = String(value || '').trim().match(/^(\d{4})[-/](\d{1,2})[-/](\d{1,2})$/);
     if (!match) throw new Error('繰り返し終了日は `YYYY-MM-DD` 形式で指定してください。');

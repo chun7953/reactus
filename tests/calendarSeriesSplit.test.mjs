@@ -43,3 +43,11 @@ test('uses originalStartTime rather than a moved exception start', () => {
     });
     assert.equal(result.toISOString(), '2026-10-04T01:00:00.000Z');
 });
+
+test('an all-day occurrence starts at midnight in Japan', () => {
+  const midnight = '2027-01-04T15:00:00.000Z';
+  assert.equal(recurringTargetStart({ start: { date: '2027-01-05' } }).toISOString(), midnight);
+  assert.equal(recurringTargetStart({
+    originalStartTime: { date: '2027-01-05' }, start: { dateTime: '2027-01-06T10:00:00+09:00' },
+  }).toISOString(), midnight);
+});

@@ -2,6 +2,8 @@ import {
     applyMentionPrivateProperties,
     decodeMentionTargets,
 } from './calendarMentions.js';
+import { formatCalendarPostDescription, parseGiveawayPrizeLine } from './calendarDescription.js';
+import { calendarEventTime } from './calendarScheduling.js';
 
 export function parseTriggeredSummary(summary = '') {
     const match = String(summary).match(/^【([^】]+)】(.*)$/s);
@@ -12,11 +14,10 @@ export function parseTriggeredSummary(summary = '') {
 export function parseGiveawayDescription(description = '') {
     const prizes = [];
     const messageLines = [];
-    for (const line of String(description).split('\n')) {
-        const trimmed = line.trim();
-        const match = trimmed.match(/^【(.+)\/(\d+)】$/);
-        if (match) {
-            prizes.push({ prize: match[1].trim(), winners: Number(match[2]) });
+    for (const line of formatCalendarPostDescription(description).split('\n')) {
+        const prize = parseGiveawayPrizeLine(line);
+        if (prize) {
+            prizes.push(prize);
         } else {
             messageLines.push(line);
         }
@@ -153,8 +154,8 @@ export function hasRecurrenceEdit(values = {}) {
 }
 
 export function currentEventWindow(event) {
-    const start = new Date(event?.start?.dateTime || event?.start?.date);
-    const end = new Date(event?.end?.dateTime || event?.end?.date);
+    const start = calendarEventTime(event?.start);
+    const end = calendarEventTime(event?.end);
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
         throw new Error('予定の開始・終了時刻を読み取れません。');
     }

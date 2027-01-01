@@ -48,3 +48,9 @@ export function formatCalendarPostDescription(description, { decodeEntities = tr
     result += description.slice(cursor);
     return decodeEntities ? basicDecodeHtmlEntities(result.replace(/&nbsp;/g, ' ')) : result;
 }
+
+// A prize line is 【景品/人数】. Calendar may wrap it in bold or heading markup.
+export function parseGiveawayPrizeLine(line) {
+    const match = String(line || '').trim().match(/^(?:#{1,3} )?[*_~]*【(.+)\/(\d+)】[*_~]*$/);
+    return match ? { prize: match[1].trim(), winners: Number(match[2]) } : null;
+}

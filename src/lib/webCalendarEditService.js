@@ -1,6 +1,7 @@
 import { get } from './settingsCache.js';
-import { formatJstDateTime } from './calendarScheduling.js';
+import { timedEventTime } from './calendarScheduling.js';
 import { buildPrivatePropertiesPatch } from './calendarEditHelpers.js';
+import { assertCalendarContentFits } from './calendarPostContent.js';
 import { mergeDetailMentions } from './calendarMentions.js';
 import { webScheduleDetail } from './webCalendarEditHelpers.js';
 import { invalidateWebScheduleCache } from './webCalendarAdmin.js';
@@ -187,7 +188,24 @@ function privatePropertiesForUpdate(existing, payload, imageMode, newAssetId, mo
     };
 }
 
-function buildRequestBody({ targetType, payload, start, privateProperties, recurrenceIncluded, recurrence }) {
+function buildRequestBody({ monitor, replacedEvent = null, ...options }) {
+    const requestBody = buildScheduleFields(options);
+    const { start, end } = requestBody;
+    assertCalendarContentFits({
+        type: options.targetType,
+        summary: requestBody.summary,
+        description: requestBody.description,
+        privateProperties: options.privateProperties,
+        monitor,
+    });
+    return {
+        ...requestBody,
+        start: timedEventTime(start, replacedEvent?.start),
+        end: timedEventTime(end, replacedEvent?.end),
+    };
+}
+
+function buildScheduleFields({ targetType, payload, start, privateProperties, recurrenceIncluded, recurrence }) {
     if (targetType === 'post') {
         const title = String(payload.title || '').trim();
         if (!title) throw new Error('タイトルを入力してください。');
@@ -199,8 +217,8 @@ function buildRequestBody({ targetType, payload, start, privateProperties, recur
         return {
             summary: title,
             description: String(payload.body || ''),
-            start: { dateTime: formatJstDateTime(start), timeZone: 'Asia/Tokyo' },
-            end: { dateTime: formatJstDateTime(end), timeZone: 'Asia/Tokyo' },
+            start,
+            end,
             extendedProperties: { private: privateProperties },
             ...(recurrenceIncluded ? { recurrence: recurrence || [] } : {}),
         };
@@ -214,8 +232,8 @@ function buildRequestBody({ targetType, payload, start, privateProperties, recur
     return {
         summary: prizes[0].prize,
         description,
-        start: { dateTime: formatJstDateTime(start), timeZone: 'Asia/Tokyo' },
-        end: { dateTime: formatJstDateTime(end), timeZone: 'Asia/Tokyo' },
+        start,
+        end,
         extendedProperties: { private: privateProperties },
         ...(recurrenceIncluded ? { recurrence: recurrence || [] } : {}),
     };
@@ -268,6 +286,7 @@ async function updateFutureSchedule(guildId, payload, resolved, targetType, star
             { forInsert: true },
         );
         const requestBody = buildRequestBody({
+            monitor: resolved.monitor,
             targetType,
             payload,
             start,
@@ -374,6 +393,8 @@ export async function updateWebSchedule(guildId, payload, deps = {}) {
             { forInsert: false, masterProperties },
         );
         const requestBody = buildRequestBody({
+            monitor: resolved.monitor,
+            replacedEvent: resolved.target,
             targetType,
             payload,
             start,

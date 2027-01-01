@@ -33,15 +33,28 @@ import { getCalendarPostImage } from './calendarPostAssets.js';
 import { reconcileCalendarPostAssets } from './calendarAssetReconciliation.js';
 import { createMonitorController } from './monitorController.js';
 import { resolveCalendarEventPrivateProperties } from './calendarEventMetadata.js';
-import { eventMentionTokens, extractDiscordMentions } from './calendarMentions.js';
-import { calendarDisplaySummary, resolveCalendarRoute } from './calendarRouting.js';
+import { eventMentionTokens } from './calendarMentions.js';
+import { buildCalendarPostContent, parseCalendarGiveaway } from './calendarPostContent.js';
+import { calendarDisplaySummary, resolveMonitorRoute } from './calendarRouting.js';
+import { calendarEventTime } from './calendarScheduling.js';
 import { monitorsForActiveGuilds } from './calendarMonitorScope.js';
 import { createCalendarEventsRunLoader } from './calendarEventsRunCache.js';
 
-import { basicDecodeHtmlEntities, formatCalendarPostDescription } from './calendarDescription.js';
+// A post Discord will keep rejecting is retried every minute, so report it once.
+const reportedCalendarFailures = new Set();
 
-function eventMentions(properties, monitor) {
-    return new Set(eventMentionTokens(properties, monitor.mention_role));
+export function reportCalendarDeliveryFailure(error, { deliveryKey, title, monitor }, notify = logSystemNotice) {
+    if (!isPermanentGiveawayDeliveryError(error) || reportedCalendarFailures.has(deliveryKey)) return;
+    if (reportedCalendarFailures.size >= 500) reportedCalendarFailures.clear();
+    reportedCalendarFailures.add(deliveryKey);
+    notify({
+        title: 'カレンダーの予定を投稿できませんでした',
+        fields: [
+            { name: '予定', value: title },
+            { name: '理由', value: String(error.message || error.code) },
+            { name: 'サーバー / チャンネル', value: `${monitor.guild_id} / ${monitor.channel_id}` },
+        ],
+    });
 }
 
 async function eventImageFile(properties, guildId) {
@@ -131,11 +144,6 @@ const CALENDAR_LATE_POST_LIMIT_MS = 10 * 60 * 1000;
 // written. Earlier releases recorded posts up to 10 minutes before the start.
 const NOTIFICATION_COVERAGE_MS = 11 * 60 * 1000;
 
-// All-day events carry only a date, which means midnight in Japan here.
-function calendarEventTime(value) {
-    return new Date(value?.dateTime || `${value?.date}T00:00:00+09:00`);
-}
-
 // Events that have started and still need a post. New posts go out up to ten
 // minutes late; older events stay in scope only to finish an interrupted batch.
 // An event moved to a later time after it was posted is due again.
@@ -200,7 +208,7 @@ async function checkCalendarEvents(client) {
                         event,
                         masterMetadataCache,
                     );
-                    const route = resolveCalendarRoute(event, [monitor], privateProperties);
+                    const route = resolveMonitorRoute(event, monitor, monitors, privateProperties);
                     if (!route) continue;
 
                     // A short post is still due when its calendar slot has
@@ -211,36 +219,23 @@ async function checkCalendarEvents(client) {
                         continue;
                     }
 
-                    const eventDescription = route.type === 'post'
-                        ? formatCalendarPostDescription(event.description)
-                        : basicDecodeHtmlEntities(event.description);
+                    const title = calendarDisplaySummary(event, route);
+                    const mentionTokens = eventMentionTokens(privateProperties, monitor.mention_role);
 
                     if (route.type === 'giveaway') {
-                        console.log(`[TaskMonitor] 抽選イベントを検出: ${calendarDisplaySummary(event, route)}`);
+                        console.log(`[TaskMonitor] 抽選イベントを検出: ${title}`);
                         try {
-                            const descriptionLines = eventDescription.split('\n').map(line => line.trim()).filter(line => line.length > 0);
-                            let prizesToCreate = [];
-                            let additionalMessageContent = [];
-                            let allMentionsForSeparatePost = eventMentions(privateProperties, monitor);
-                            for (const line of descriptionLines) {
-                                const prizeMatch = line.match(/^【(.+)\/(\d+)】$/);
-                                if (prizeMatch) {
-                                    prizesToCreate.push({ prize: prizeMatch[1].trim(), winnerCount: parseInt(prizeMatch[2], 10) });
-                                } else {
-                                    const parsedMentions = extractDiscordMentions(line);
-                                    parsedMentions.mentions.forEach(mention => allMentionsForSeparatePost.add(mention));
-                                    if (parsedMentions.cleaned) additionalMessageContent.push(parsedMentions.cleaned);
-                                }
-                            }
-                            const mainSummaryPrize = calendarDisplaySummary(event, route).trim();
+                            const { prizes: prizesToCreate, content: supplement } = parseCalendarGiveaway({
+                                description: event.description,
+                                mentionTokens,
+                            });
+                            const mainSummaryPrize = title.trim();
                             if (mainSummaryPrize && prizesToCreate.length === 0) {
-                                prizesToCreate.push({ prize: mainSummaryPrize, winnerCount: 1 });
+                                prizesToCreate.push({ prize: mainSummaryPrize, winners: 1 });
                             } else if (prizesToCreate.length === 0) {
-                                prizesToCreate.push({ prize: '素敵なプレゼント', winnerCount: 1 });
+                                prizesToCreate.push({ prize: '素敵なプレゼント', winners: 1 });
                             }
                             const endTime = eventEndTime;
-                            const finalMentionsForSeparatePost = Array.from(allMentionsForSeparatePost).join(' ').trim();
-                            const finalAdditionalMessageText = additionalMessageContent.join('\n').trim();
                             const imageFile = await eventImageFile(privateProperties, monitor.guild_id);
                             const giveawayChannel = await client.channels.fetch(monitor.channel_id).catch(() => null);
                             if (giveawayChannel) {
@@ -255,7 +250,7 @@ async function checkCalendarEvents(client) {
                                             const giveawayEmbed = new EmbedBuilder()
                                                 .setTitle(`🎉 景品: ${prizeInfo.prize}`)
                                                 .setDescription(`リアクションを押して参加しよう！\n**終了日時: <t:${Math.floor(endTime.getTime() / 1000)}:F>**`)
-                                                .addFields({ name: '当選者数', value: `${prizeInfo.winnerCount}名`, inline: true })
+                                                .addFields({ name: '当選者数', value: `${prizeInfo.winners}名`, inline: true })
                                                 .setColor(0x5865F2).setTimestamp(endTime)
                                                 .setFooter({ text: marker });
                                             const participateButton = new ButtonBuilder().setCustomId('giveaway_participate').setLabel('参加する').setStyle(ButtonStyle.Primary).setEmoji('🎉').setDisabled(true);
@@ -263,7 +258,7 @@ async function checkCalendarEvents(client) {
                                         },
                                         onMessage: message => pool.query(
                                             'INSERT INTO giveaways (message_id, guild_id, channel_id, prize, winner_count, end_time) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (message_id) DO NOTHING',
-                                            [message.id, monitor.guild_id, giveawayChannel.id, prizeInfo.prize, prizeInfo.winnerCount, endTime],
+                                            [message.id, monitor.guild_id, giveawayChannel.id, prizeInfo.prize, prizeInfo.winners, endTime],
                                         ),
                                         onReady: (message, marker) => openDeliveredGiveaway(pool, message, marker),
                                     });
@@ -271,15 +266,14 @@ async function checkCalendarEvents(client) {
                                         console.log(`カレンダーから自動作成された抽選「${prizeInfo.prize}」がチャンネル ${giveawayChannel.id} で開始されました。recovered=${delivery.recovered}`);
                                     }
                                 }
-                                if (finalAdditionalMessageText || finalMentionsForSeparatePost || imageFile) {
-                                    const content = `${finalMentionsForSeparatePost}\n${finalAdditionalMessageText}`.trim();
+                                if (supplement || imageFile) {
                                     await deliverCalendarItem({
                                         pool,
                                         channel: giveawayChannel,
                                         notificationKey: deliveryKey,
                                         slot: 'supplement',
                                         startTime,
-                                        buildPayload: marker => calendarPostPayload(marker, content || undefined, imageFile),
+                                        buildPayload: marker => calendarPostPayload(marker, supplement || undefined, imageFile),
                                         onReady: posted => applyConfiguredAutoReactions(posted),
                                     });
                                 }
@@ -287,7 +281,10 @@ async function checkCalendarEvents(client) {
                             } else {
                                 console.error(`[TaskMonitor ERROR] 抽選の投稿先チャンネル ${monitor.channel_id} が見つからないか、アクセスできません。`);
                             }
-                        } catch (e) { console.error(`カレンダーイベント ${event.id} からの自動抽選作成に失敗:`, e); }
+                        } catch (e) {
+                            console.error(`カレンダーイベント ${event.id} からの自動抽選作成に失敗:`, e);
+                            reportCalendarDeliveryFailure(e, { deliveryKey, title, monitor });
+                        }
                         continue;
                     }
 
@@ -297,14 +294,7 @@ async function checkCalendarEvents(client) {
                              console.error(`[TaskMonitor ERROR] 指定された通知チャンネル ${monitor.channel_id} が見つからないか、アクセスできません。`);
                              continue;
                         }
-                        let allMentions = eventMentions(privateProperties, monitor);
-                        const parsedDescription = extractDiscordMentions(eventDescription);
-                        parsedDescription.mentions.forEach(mention => allMentions.add(mention));
-                        const cleanedDescription = parsedDescription.cleaned;
-                        const finalMentions = Array.from(allMentions).join(' ');
-                        let message = `**${calendarDisplaySummary(event, route)}**`;
-                        if (cleanedDescription) message += `\n${cleanedDescription}`;
-                        if (finalMentions.trim()) message += `\n\n${finalMentions.trim()}`;
+                        const message = buildCalendarPostContent({ title, description: event.description, mentionTokens });
                         const imageFile = await eventImageFile(privateProperties, monitor.guild_id);
                         try {
                             await deliverCalendarItem({
@@ -316,6 +306,7 @@ async function checkCalendarEvents(client) {
                             await recordNotification(pool, notificationKey);
                         } catch (sendError) {
                             console.error(`[TaskMonitor ERROR] カレンダーイベント ${event.id} の通知送信に失敗:`, sendError);
+                            reportCalendarDeliveryFailure(sendError, { deliveryKey, title, monitor });
                         }
                     }
                 }

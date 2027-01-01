@@ -1,5 +1,5 @@
 import { get } from './settingsCache.js';
-import { formatJstDateTime } from './calendarScheduling.js';
+import { calendarEventTime, calendarTimeValue, formatJstDateTime } from './calendarScheduling.js';
 import {
     bindCalendarPostImageOwner,
     deleteCalendarPostImage,
@@ -8,6 +8,8 @@ import {
 import { listAllCalendarEvents } from './calendarEventPager.js';
 import { recurrenceBeforeTarget, recurringTargetStart } from './calendarSeriesSplit.js';
 import { resolveCalendarEventPrivateProperties } from './calendarEventMetadata.js';
+import { formatCalendarPostDescription } from './calendarDescription.js';
+import { assertCalendarContentFits } from './calendarPostContent.js';
 import { mentionPrivateProperties } from './calendarMentions.js';
 import {
     buildCalendarRoutingProperties,
@@ -46,7 +48,14 @@ async function findMonitor(guildId, monitorId, type, getMonitors = get.monitorsB
     return monitor;
 }
 
-async function insertEvent({ calendar, auth, monitor, requestBody }) {
+async function insertEvent({ calendar, auth, monitor, type, requestBody }) {
+    assertCalendarContentFits({
+        type,
+        summary: requestBody.summary,
+        description: requestBody.description,
+        privateProperties: requestBody.extendedProperties.private,
+        monitor,
+    });
     try {
         const response = await calendar.events.insert({
             calendarId: monitor.calendar_id,
@@ -98,6 +107,7 @@ export async function createWebSchedule(guildId, payload, deps = {}) {
                 calendar,
                 auth,
                 monitor,
+                type,
                 requestBody: {
                     summary: title,
                     description: String(payload.body || ''),
@@ -132,6 +142,7 @@ export async function createWebSchedule(guildId, payload, deps = {}) {
             calendar,
             auth,
             monitor,
+            type,
             requestBody: {
                 summary: prizes[0].prize,
                 description,
@@ -210,13 +221,15 @@ export async function listWebSchedules(guildId, days = 90, pastDays = 0) {
                 triggerKeyword: cleanKeyword(monitor.trigger_keyword),
                 type: route.type,
                 summary: calendarDisplaySummary(event, route),
-                description: event.description || '',
-                start: event.start?.dateTime || event.start?.date || null,
-                end: event.end?.dateTime || event.end?.date || null,
+                description: route.type === 'giveaway'
+                    ? formatCalendarPostDescription(event.description)
+                    : (event.description || ''),
+                start: calendarTimeValue(event.start),
+                end: calendarTimeValue(event.end),
                 recurringEventId: event.recurringEventId || null,
                 hasImage: Boolean(privateProperties.reactusAssetId),
                 htmlLink: event.htmlLink || null,
-                isPast: new Date(event.end?.dateTime || event.end?.date || event.start?.dateTime || event.start?.date) < now,
+                isPast: calendarEventTime(event.end || event.start) < now,
             });
         }
     }
@@ -226,7 +239,7 @@ export async function listWebSchedules(guildId, days = 90, pastDays = 0) {
 
 function sameOccurrenceStart(instance, master) {
     const instanceStart = recurringTargetStart(instance).getTime();
-    const masterStart = new Date(master.start?.dateTime || master.start?.date).getTime();
+    const masterStart = calendarEventTime(master.start).getTime();
     return Number.isFinite(masterStart) && instanceStart === masterStart;
 }
 

@@ -1,4 +1,5 @@
 import { parseGiveawayDescription, parseTriggeredSummary } from './calendarEditHelpers.js';
+import { calendarEventTime } from './calendarScheduling.js';
 import { mentionConfigFromPrivate } from './calendarMentions.js';
 import { cleanCalendarTrigger, hasCalendarRoutingMetadata } from './calendarRouting.js';
 
@@ -98,8 +99,8 @@ export function parseWebRecurrence(recurrence = []) {
 
 export function webScheduleDetail(event, monitor) {
     const parsedSummary = parseTriggeredSummary(event.summary || '');
-    const start = new Date(event.start?.dateTime || event.start?.date);
-    const end = new Date(event.end?.dateTime || event.end?.date);
+    const start = calendarEventTime(event.start);
+    const end = calendarEventTime(event.end);
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
         throw new Error('予定の開始・終了時刻を読み取れません。');
     }
