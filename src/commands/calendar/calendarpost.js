@@ -8,6 +8,7 @@ import { initializeSheetsAPI } from '../../lib/sheetsAPI.js';
 import { get } from '../../lib/settingsCache.js';
 import {
     buildRecurrence,
+    calendarEventTime,
     formatJstDateTime,
     parseJstDateTime,
 } from '../../lib/calendarScheduling.js';
@@ -16,6 +17,7 @@ import {
     deleteCalendarPostImage,
     storeCalendarPostImage,
 } from '../../lib/calendarPostAssets.js';
+import { assertCalendarContentFits } from '../../lib/calendarPostContent.js';
 import { resolveCalendarEventPrivateProperties } from '../../lib/calendarEventMetadata.js';
 import {
     buildCalendarRoutingProperties,
@@ -157,6 +159,9 @@ function permissionHelp(auth, calendarId) {
 }
 
 async function insertCalendarEvent({ calendar, auth, monitor, summary, description, start, end, recurrence, privateProperties }) {
+    assertCalendarContentFits({
+        type: privateProperties.reactusType, summary, description, privateProperties, monitor,
+    });
     try {
         const response = await calendar.events.insert({
             calendarId: monitor.calendar_id,
@@ -440,7 +445,7 @@ export default {
                         );
                         const route = resolveCalendarRoute(event, calendarMonitors, privateProperties);
                         if (!route) continue;
-                        const start = new Date(event.start?.dateTime || event.start?.date);
+                        const start = calendarEventTime(event.start);
                         rows.push({ event, start, route, privateProperties });
                     }
                 }

@@ -8,8 +8,8 @@ import { get } from '../../lib/settingsCache.js';
 import { initializeSheetsAPI } from '../../lib/sheetsAPI.js';
 import {
     buildRecurrence,
-    formatJstDateTime,
     parseJstDateTime,
+    timedEventTime,
 } from '../../lib/calendarScheduling.js';
 import {
     buildPrivatePropertiesPatch,
@@ -23,6 +23,7 @@ import {
     deleteCalendarPostImage,
     storeCalendarPostImage,
 } from '../../lib/calendarPostAssets.js';
+import { assertCalendarContentFits } from '../../lib/calendarPostContent.js';
 import { resolveCalendarEventPrivateProperties } from '../../lib/calendarEventMetadata.js';
 import {
     buildCalendarRoutingProperties,
@@ -377,11 +378,14 @@ export default {
                 const requestBody = {
                     summary,
                     description,
-                    start: { dateTime: formatJstDateTime(newStart), timeZone: 'Asia/Tokyo' },
-                    end: { dateTime: formatJstDateTime(newEnd), timeZone: 'Asia/Tokyo' },
+                    start: timedEventTime(newStart, target.event.start),
+                    end: timedEventTime(newEnd, target.event.end),
                     extendedProperties: { private: privateProperties },
                     ...(recurrence !== undefined ? { recurrence } : {}),
                 };
+                assertCalendarContentFits({
+                    type: route.type, summary, description: requestBody.description, privateProperties, monitor: route.monitor,
+                });
                 const updated = await patchEvent({
                     calendar, auth, calendarId: target.calendarId, eventId: target.event.id, requestBody,
                 });
@@ -432,11 +436,14 @@ export default {
                 const requestBody = {
                     summary,
                     description: edited.description,
-                    start: { dateTime: formatJstDateTime(newStart), timeZone: 'Asia/Tokyo' },
-                    end: { dateTime: formatJstDateTime(newEnd), timeZone: 'Asia/Tokyo' },
+                    start: timedEventTime(newStart, target.event.start),
+                    end: timedEventTime(newEnd, target.event.end),
                     extendedProperties: { private: privateProperties },
                     ...(recurrence !== undefined ? { recurrence } : {}),
                 };
+                assertCalendarContentFits({
+                    type: route.type, summary, description: requestBody.description, privateProperties, monitor: route.monitor,
+                });
                 const updated = await patchEvent({
                     calendar, auth, calendarId: target.calendarId, eventId: target.event.id, requestBody,
                 });

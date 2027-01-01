@@ -5,6 +5,7 @@ import {
   buildCalendarRoutingProperties,
   calendarDisplaySummary,
   resolveCalendarRoute,
+  resolveMonitorRoute,
 } from '../src/lib/calendarRouting.js';
 
 const normal = {
@@ -92,4 +93,28 @@ test('falls back to reactusType on a post+giveaway channel when reactusTriggerKe
   });
   assert.equal(route?.monitor.id, 202);
   assert.equal(route?.type, 'giveaway');
+});
+
+test('an event with metadata is posted by one monitor even when two share its channel and calendar', () => {
+  const draw = { id: 1, guild_id: '9', channel_id: '100', calendar_id: 'c', trigger_keyword: 'ラキショ' };
+  const notice = { id: 2, guild_id: '9', channel_id: '100', calendar_id: 'c', trigger_keyword: 'ラキショ抽選について' };
+  const monitors = [draw, notice];
+  const postedBy = (event, properties, list = monitors) => list
+    .filter(monitor => resolveMonitorRoute(event, monitor, list, properties))
+    .map(monitor => monitor.id);
+
+  assert.deepEqual(postedBy({ summary: '抽選' }, buildCalendarRoutingProperties(draw, 'giveaway')), [1]);
+  assert.deepEqual(postedBy({ summary: 'お知らせ' }, buildCalendarRoutingProperties(notice, 'post')), [2]);
+  // After /restore the monitor IDs differ, and the keyword still decides.
+  const restored = monitors.map(monitor => ({ ...monitor, id: monitor.id + 10 }));
+  assert.deepEqual(postedBy({ summary: '抽選' }, buildCalendarRoutingProperties(draw, 'giveaway'), restored), [11]);
+});
+
+test('a legacy event is still posted to every channel that watches its keyword', () => {
+  const monitors = ['100', '200'].map((channelId, index) => ({
+    id: index + 1, guild_id: '9', channel_id: channelId, calendar_id: 'c', trigger_keyword: 'ご連絡',
+  }));
+  for (const monitor of monitors) {
+    assert.equal(resolveMonitorRoute({ summary: '【ご連絡】お知らせ' }, monitor, monitors, {})?.monitor.id, monitor.id);
+  }
 });

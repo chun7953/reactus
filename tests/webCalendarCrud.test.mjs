@@ -323,3 +323,65 @@ test('updateWebSchedule on scope=future strips nulls from events.insert when rem
     assert.equal(insertedPrivate.reactusMentionMode, 'none');
     assert.equal(Object.values(insertedPrivate).every(v => typeof v === 'string'), true);
 });
+
+function allDayCalendar(overrides = {}) {
+    const calls = [];
+    const event = {
+        id: 'day-1',
+        summary: '終日のお知らせ',
+        description: '本文',
+        start: { date: '2027-01-05' },
+        end: { date: '2027-01-06' },
+        extendedProperties: { private: {
+            reactusManaged: '1', reactusMonitorId: '10', reactusType: 'post', reactusMentionMode: 'none',
+        } },
+        ...overrides,
+    };
+    const record = async params => {
+        calls.push(params);
+        return { data: { ...event, ...params.requestBody } };
+    };
+    return {
+        calls,
+        deps: {
+            getMonitors: async () => [MONITOR],
+            getCalendarClient: async () => ({
+                calendar: { events: { get: async () => ({ data: event }), patch: record, insert: record } },
+                auth: {},
+            }),
+            invalidateCache: () => {},
+        },
+    };
+}
+
+test('an all-day event opens at the midnight it is posted and keeps that time when saved', async () => {
+    const { calls, deps } = allDayCalendar();
+    const detail = await getWebScheduleDetail('guild-1', { calendarId: MONITOR.calendar_id, eventId: 'day-1' }, deps);
+    assert.equal(detail.startTime, '2027-01-05T00:00');
+    assert.equal(detail.endTime, '2027-01-06T00:00');
+
+    await updateWebSchedule('guild-1', { ...detail, eventId: 'day-1' }, deps);
+    assert.deepEqual(calls[0].requestBody.start, {
+        dateTime: '2027-01-05T00:00:00+09:00', timeZone: 'Asia/Tokyo', date: null,
+    });
+    assert.deepEqual(calls[0].requestBody.end, {
+        dateTime: '2027-01-06T00:00:00+09:00', timeZone: 'Asia/Tokyo', date: null,
+    });
+});
+
+test('creating or editing a schedule too long for Discord fails before Google Calendar is changed', async () => {
+    const { calls, deps } = allDayCalendar();
+    const payload = {
+        monitorId: 10,
+        calendarId: MONITOR.calendar_id,
+        eventId: 'day-1',
+        type: 'post',
+        title: 'お知らせ',
+        body: 'あ'.repeat(2000),
+        startTime: '2027-01-05T09:00',
+        mention: { mode: 'none' },
+    };
+    await assert.rejects(createWebSchedule('guild-1', payload, deps), /2000文字まで/);
+    await assert.rejects(updateWebSchedule('guild-1', payload, deps), /2000文字まで/);
+    assert.equal(calls.length, 0);
+});

@@ -1,3 +1,5 @@
+import { calendarEventTime, calendarTimeValue } from './calendarScheduling.js';
+
 function utcRRuleTimestamp(value) {
     const date = value instanceof Date ? value : new Date(value);
     if (Number.isNaN(date.getTime())) throw new Error('繰り返し予定の基準日時を読み取れません。');
@@ -41,11 +43,8 @@ export function recurrenceForRemainingCount(recurrence, skippedInstances) {
 }
 
 export function recurringTargetStart(event) {
-    const value = event?.originalStartTime?.dateTime
-        || event?.originalStartTime?.date
-        || event?.start?.dateTime
-        || event?.start?.date;
-    const date = new Date(value);
+    const original = event?.originalStartTime;
+    const date = calendarEventTime(calendarTimeValue(original) ? original : event?.start);
     if (Number.isNaN(date.getTime())) throw new Error('繰り返し予定の元の開始日時を読み取れません。');
     return date;
 }

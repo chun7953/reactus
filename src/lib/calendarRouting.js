@@ -89,6 +89,18 @@ export function resolveCalendarRoute(event, monitors, properties = event?.extend
     };
 }
 
+// Whether this monitor should post the event. Metadata names one destination,
+// so it is resolved against every monitor watching the same calendar. A legacy
+// 【keyword】 event is posted by each monitor whose keyword it contains.
+export function resolveMonitorRoute(event, monitor, monitors, properties) {
+    if (!hasCalendarRoutingMetadata(properties)) return resolveCalendarRoute(event, [monitor], properties);
+    const calendarMonitors = monitors.filter(candidate => (
+        candidate.guild_id === monitor.guild_id && candidate.calendar_id === monitor.calendar_id
+    ));
+    const route = resolveCalendarRoute(event, calendarMonitors, properties);
+    return route?.monitor.id === monitor.id ? route : null;
+}
+
 export function calendarDisplaySummary(event, route = null) {
     const summary = String(event?.summary || '').trim();
     if (!summary) return 'タイトルなし';

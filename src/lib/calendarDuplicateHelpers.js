@@ -1,4 +1,4 @@
-import { formatJstDateTime } from './calendarScheduling.js';
+import { calendarEventTime, formatJstDateTime } from './calendarScheduling.js';
 import { sanitizePrivatePropertiesForInsert } from './calendarEditHelpers.js';
 
 export function mergeDuplicatePrivateProperties(masterPrivate = {}, instancePrivate = {}) {
@@ -13,8 +13,8 @@ export function mergeDuplicatePrivateProperties(masterPrivate = {}, instancePriv
 }
 
 export function buildDuplicatedEventBody(source, newStart, { assetId = null, fallbackSummary = '複製' } = {}) {
-    const oldStart = new Date(source?.start?.dateTime || source?.start?.date);
-    const oldEnd = new Date(source?.end?.dateTime || source?.end?.date);
+    const oldStart = calendarEventTime(source?.start);
+    const oldEnd = calendarEventTime(source?.end);
     const start = newStart instanceof Date ? newStart : new Date(newStart);
     if (Number.isNaN(oldStart.getTime()) || Number.isNaN(oldEnd.getTime()) || oldEnd <= oldStart) {
         throw new Error('複製元の予定時間を読み取れません。');

@@ -9,6 +9,7 @@ import {
     buildDuplicatedEventBody,
     mergeDuplicatePrivateProperties,
 } from './calendarDuplicateHelpers.js';
+import { assertCalendarContentFits } from './calendarPostContent.js';
 import {
     buildCalendarRoutingProperties,
     calendarDisplaySummary,
@@ -96,6 +97,13 @@ export async function duplicateWebSchedule(guildId, { calendarId, eventId, start
             },
         };
 
+        assertCalendarContentFits({
+            type: route.type,
+            summary: requestBody.summary,
+            description: requestBody.description,
+            privateProperties: requestBody.extendedProperties.private,
+            monitor: route.monitor,
+        });
         const response = await calendar.events.insert({ calendarId, requestBody });
         if (clonedAssetId) {
             await bindCalendarPostImageOwner(clonedAssetId, guildId, {
