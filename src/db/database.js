@@ -2,6 +2,7 @@
 
 import pg from 'pg';
 import config, { DEFAULT_DB_POOL_MAX, parseDbPoolMax } from '../config.js';
+import { databaseConnectionOptions } from './connectionOptions.js';
 import { migrateDatabase } from './migrateDatabase.js';
 
 const { Pool } = pg;
@@ -13,8 +14,7 @@ const LEGACY_CALENDAR_CLAIM_MIGRATION = 'calendar_claims_pre_public_v1';
 
 function createPool(connectionString, max = DEFAULT_DB_POOL_MAX) {
     const result = new Pool({
-        connectionString,
-        ssl: { rejectUnauthorized: false },
+        ...databaseConnectionOptions(connectionString),
         // Reactus is a long-running Fly machine. Closing every idle client after
         // 10 seconds forced the next request to establish a brand-new Supabase
         // connection, and those reconnects could intermittently time out. Keep
@@ -278,6 +278,17 @@ export function createDatabaseManager({
     }
 
     return { initializeDatabase, closeDatabase };
+}
+
+export async function checkDatabaseConnection() {
+    const connectionString = config.database.migrationTargetConnectionString || config.database.connectionString;
+    if (!connectionString) throw new Error('DATABASE_URL environment variable not found.');
+    const pool = createPool(connectionString, 1);
+    try {
+        await queryWithRetry(pool, 'SELECT 1');
+    } finally {
+        await pool.end();
+    }
 }
 
 const databaseManager = createDatabaseManager({
